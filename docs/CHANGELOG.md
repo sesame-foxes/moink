@@ -762,6 +762,33 @@ crop(bbox) 后**逐字居中贴进格子**，每个字的基线被各自平移 �
 
 ---
 
+## [R1.4.1] 2026-11-26 —— HEIC / HEIF 兼容（固件内置解码器）
+
+### 新增
+- **HEIC / HEIF 选图**：`accept` 增加 `.heic/.heif/.heics/.hif` 与对应 MIME；选图按 `MIME → 扩展名 → ftyp 文件头` 识别，安卓文件选择器能直接列出 HEIC。
+- **本地解码器路由**：`GET /heic2any.js` 返回固件内置的 `heic2any@0.0.4`（gzip 337,727 B），4 KB 分块流式输出，带 immutable 缓存头。浏览器只在原生解不了 HEIC 时请求一次；照片不上传。
+- 原生解码失败时把 HEIC 转成 JPEG Blob，再走原有 EXIF 摆正 / 裁剪 / 四色合成管线。Safari 等原生支持的浏览器零额外开销。
+
+### 修改
+- `page/src/31-pick.js`：新增 HEIC 识别、本地解码器懒加载与转换回退；`loadFile()` 放行 MIME 为空的常见图片。
+- `page/src/02-body.html`：两个图片输入框的 `accept` 扩展。
+- `src/main.c` / `src/CMakeLists.txt` / `tools/make_heic_header.py` / `page/vendor/`：解码器固化与路由。
+- 版本号 `MOINK_VERSION` 与页面 meta 同步为 R1.4.1，内嵌页面副本重新生成。
+
+### 涉及文件
+- `src/version.h`、`src/main.c`、`src/CMakeLists.txt`、`src/index_html.h`、`src/heic_js.h`
+- `page/src/02-body.html`、`page/src/31-pick.js`、`page/index.html`、`page/index.dev.html`
+- `page/vendor/heic2any.min.js`、`page/vendor/HEIC2ANY-LICENSE.md`、`tools/make_heic_header.py`
+- `docs/CONTRACT.md`、`docs/CHANGELOG.md`、`README.md`、`docs/入门教程.md`、`tools/smoke_page.js`
+
+### 影响范围与注意事项
+- 分区表、NVS、帧协议（api=2）、轮播 8 槽零变动；不需要重新分区，正常 OTA 即可。
+- app 分区从 928,128 B 增至约 1,265,855 B，仍小于 1,441,792 B 的 OTA 槽，余量约 172 KiB。
+- 主页面 gzip 仍约 70 KB，解码器独立路由加载，不会重演大响应吃光堆的问题。
+- 解码器在手机内存中展开约 1.3 MB；ESP32 RAM 不增加。heic2any 为 MIT 许可，许可证随源码保留。
+
+---
+
 ## [R1.4.0] 2026-11-17 —— 正式发布（控制页重构 · 便签 · 帧流式 · 自锁修复）
 
 > 本版把 R1.3.7 之后所有未发版的开发成果整合为一次发布。`api = 2`、帧格式

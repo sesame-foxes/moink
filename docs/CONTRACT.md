@@ -332,6 +332,7 @@ GPIO 唤醒阈值固定 ≈1.8 V 不可配）。
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 控制页（web 分区优先，否则内嵌页） |
+| GET | `/heic2any.js` | HEIC 解码器（R1.4.1）：固件内嵌 JS，`Content-Encoding: gzip`、`Content-Type: application/javascript`、`Cache-Control: immutable`；4 KB 分块流式输出。浏览器仅在原生解不了 HEIC 时按需请求 |
 | （待实施） | `/api/partial` | **局部黑白快刷**（R1.4.2 驱动层已就绪，页面未接）：动作位图按「整屏 552 行 × 192 B」送，每像素 2 bit（`00` 不动 / `01` 驱黑 / `10` 驱白）。★★ 方向约定：面板会把内容**绕中心顺时针转 90°**，所以调用方送之前要**先顺时针转 270°**；若开启「上下颠倒」再叠 180°（总 90°）。只出黑白，会打掉被驱动像素上的黄/红 |
 | GET | `/api/ptest` | **调试**（R1.4.2）：局部黑白快刷自检。屏幕正中 **320×160 白底**（非正方形，用于区分旋转与转置），内含大 48（左上）/ 小 24（右上）/ 中 32（右下）三个黑块，每次调用反相。可选 `?f=12..48` 改驱动帧数、`?rot=0..3` 图案顺时针预旋转（默认 3）。立即回 `202 OK PARTIAL rot=N f=M`（后台任务，占帧锁），忙时 `202 BUSY`。仅 A1 有效，会打掉被驱动像素上的黄/红，不进业务链路 |
 | GET | `/api/info` | 状态 JSON：**ver**/fw/api/panel/**gpio_preset**/heap/bat_mv/sleep_s/wake_s/clients/ssid/uptime/**store_slots**/**store_count**/**store_cur**/**wake_reason**/**wake_bits**/**net_on**/**napt**/**sta_connected**/**sta_ssid**/**sta_ip**/**sta_rssi**/**usb**（`ver` = 当前生效版本，`wake_reason` 见 §5.2；`bat_mv` 语义见 §6.2.2；`net_*` / `sta_*` 见 §6.3；`usb` = 是否判定为 USB 供电，见 §5.4） |

@@ -1178,6 +1178,18 @@ ok("2026-11-17 贴纸色彩与照片一致（不再明显发灰）",
    && js.indexOf("c.coolDesat = 0") >= 0
    && js.indexOf("c.coolPull = 0") >= 0);
 
+// R1.4.1：HEIC 本地解码器（识别 / 固件路由 / 内置资源）
+ok("R1.4.1 HEIC: 本地解码器 + 文件头识别 + 转换回退",
+   page.indexOf('id="file" accept="image/*,.heic,.heif,.heics,.hif') >= 0
+   && js.indexOf("function looksLikeHeic(f)") >= 0
+   && js.indexOf("function isHeicFile(f, cb)") >= 0
+   && js.indexOf("function convertHeic(f)") >= 0
+   && js.indexOf('api("/heic2any.js")') >= 0
+   && mainC.indexOf('{ .uri = "/heic2any.js"') >= 0
+   && mainC.indexOf('#include "heic_js.h"') >= 0
+   && fs.existsSync(path.join(__dirname, "..", "src", "heic_js.h"))
+   && fs.existsSync(path.join(__dirname, "..", "page", "vendor", "heic2any.min.js")));
+
 // 2026-11-29：阻塞治理（上传/清残影状态闭环）+ 首次引导
 ok("2026-11-29 上传状态闭环：200 只代表「已送达」，刷完靠轮询收尾",
    js.indexOf("function waitIdleFlag(key, onDone)") >= 0
