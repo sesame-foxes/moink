@@ -3123,9 +3123,77 @@ if (!window.heic2any) throw new Error("解码器未就绪");
 heicLoadPromise.catch(function(){ heicLoadPromise = null; });
 return heicLoadPromise;
 }
+function heicBlobToJpeg(src, w, h, done){
+var cv = document.createElement("canvas");
+cv.width = w; cv.height = h;
+var ctx = cv.getContext("2d");
+if (!ctx){ done(null); return; }
+try { ctx.drawImage(src, 0, 0); }
+catch(e){ done(null); return; }
+if (typeof src.close === "function"){ try { src.close(); } catch(e){} }
+try {
+cv.toBlob(function(b){ done(b && b.size ? b : null); }, "image/jpeg", 0.92);
+} catch(e){ done(null); }
+}
+function nativeHeicToJpeg(f, cb){
+var types = ["image/heic", "image/heif"];
+if (f.type && types.indexOf(String(f.type).toLowerCase()) < 0) types.push(String(f.type).toLowerCase());
+var bufP = null;
+function getBuf(){
+if (bufP) return bufP;
+if (f.arrayBuffer) return (bufP = f.arrayBuffer());
+return (bufP = new Promise(function(res, rej){
+var fr = new FileReader();
+fr.onload = function(){ res(fr.result); };
+fr.onerror = function(){ rej(new Error("读文件失败")); };
+fr.readAsArrayBuffer(f);
+}));
+}
+function viaImageDecoder(){
+if (typeof ImageDecoder === "undefined") return Promise.resolve(null);
+return getBuf().then(function(buffer){
+var i = 0;
+function next(){
+if (i >= types.length) return Promise.resolve(null);
+var t = types[i++];
+var probe = (typeof ImageDecoder.isTypeSupported === "function")
+? ImageDecoder.isTypeSupported(t) : Promise.resolve(true);
+return probe.then(function(ok){
+if (!ok) return next();
+var dec = new ImageDecoder({ data: buffer, type: t });
+return dec.decode({ frameIndex: 0 }).then(function(r){
+var v = r.image;
+return new Promise(function(res){
+heicBlobToJpeg(v, v.displayWidth || v.width, v.displayHeight || v.height, res);
+});
+}).catch(next);
+}).catch(next);
+}
+return next();
+}).catch(function(){ return null; });
+}
+function viaBitmap(){
+if (typeof createImageBitmap !== "function") return Promise.resolve(null);
+return createImageBitmap(f).then(function(bmp){
+return new Promise(function(res){ heicBlobToJpeg(bmp, bmp.width, bmp.height, res); });
+}).catch(function(){ return null; });
+}
+viaImageDecoder().then(function(b){
+return b ? b : viaBitmap();
+}).then(function(b){ cb(b || null); }, function(){ cb(null); });
+}
 function convertHeic(f){
 msg("正在转换 HEIC 为 JPEG…", "");
-showWorkLoading("正在准备 HEIC 解码器…");
+showWorkLoading("正在尝试原生解码…");
+nativeHeicToJpeg(f, function(blob){
+if (blob){
+var name = String(f.name || "photo.heic").replace(HEIC_EXT_RE, "") + ".jpg";
+var jf = new File([blob], name, { type:"image/jpeg", lastModified:f.lastModified || Date.now() });
+hideWorkLoading();
+loadFile(jf);
+return;
+}
+updateWorkLoading("正在准备 HEIC 解码器…");
 ensureHeicDecoder().then(function(){
 updateWorkLoading("正在转换 HEIC…");
 return window.heic2any({ blob:f, toType:"image/jpeg", quality:0.92 });
@@ -3139,6 +3207,7 @@ loadFile(jf);
 }).catch(function(e){
 hideWorkLoading();
 msg("HEIC 解码失败：" + (e && e.message ? e.message : "未知错误") + "。可把照片导出为 JPEG 再试。", "err");
+});
 });
 }
 function adoptImg(im2, url, f){
