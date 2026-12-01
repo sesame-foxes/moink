@@ -1,12 +1,12 @@
 name: Build MoInk Firmware
 
 # 触发方式：
-#   1. push 到 dev / main 分支
+#   1. push 到 dev / main / test 分支
 #   2. 手动在 Actions 页面点 Run workflow（可指定标签、可选是否提交回仓库）
-#   3. 打 v* 标签时自动打包并发布 Release（含一键刷机包 zip）
+#   3. 打 R* 标签时自动打包并发布 Release（含一键刷机包 zip）
 on:
   push:
-    branches: [dev, main]
+    branches: [dev, main, test]
     tags: ['R*']
   workflow_dispatch:
     inputs:
