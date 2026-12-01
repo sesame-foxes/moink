@@ -112,14 +112,17 @@ jobs:
           ls -la MoInk-FlashKit-*.zip
 
       # ---------- 上传构建产物 ----------
-      - name: 上传刷机包到 Actions Artifacts
+      - name: 上传刷机包与固件到 Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: moink-flashkit-${{ github.sha }}
-          path: MoInk-FlashKit-*.zip
+          path: |
+            MoInk-FlashKit-*.zip
+            moink_*_app.bin
+            moink_*_merged.bin
           retention-days: 90
 
-      # 打 R* 标签时自动创建 Release，只附刷机包 zip
+      # 打 R* 标签时自动创建 Release，附刷机包 zip + 两个裸 bin（裸 bin 方便直接下载 OTA）
       # 正文从 docs/CHANGELOG.md 提取本次版本条目（而非 GitHub 根据 commit 自动生成）
       - name: 生成 Release 正文
         id: notes
@@ -150,7 +153,10 @@ jobs:
           body_path: ${{ github.workspace }}/release-body.md
           # body_path 读不到时的兜底（两者都给时 action 优先 body_path）
           body: ${{ steps.notes.outputs.body }}
-          files: MoInk-FlashKit-*.zip
+          files: |
+            MoInk-FlashKit-*.zip
+            moink_*_app.bin
+            moink_*_merged.bin
           generate_release_notes: false
 
       # ---------- 可选：把固件提交回仓库的 flash_kit/ ----------
