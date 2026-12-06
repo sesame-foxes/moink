@@ -2,7 +2,7 @@
 // 抽取 page/index.dev.html 主脚本的纯函数段（算法 + 打包 + 帧头），在最小 sandbox 里跑断言。
 // 覆盖：CRC16 金标准、帧头 16 字节字段、packIdx 纯色打包、
 //       R1.0.12 结构（Cropper 内嵌 / 文字对象 / 留白 / 双 script 闭合符）、
-//       R1.2.0 统一升级入口（/api/upload）+ 单一版本号显示、
+//       R1.4.3 单槽分区（网页 OTA 已移除）+ 单一版本号显示、
 //       R1.3.0 轮播图库（4 条 /api/carousel/* 路由 + save/noshow/tlen + 页面图库 UI）。
 //
 // 用法：node tools/smoke_page.js   （tools/ 下已有 package.json 声明 commonjs）
@@ -115,12 +115,13 @@ ok("R1.4.6 templates are six L3 options (花边 removed)",
    && page.indexOf('data-l3="拼图" data-act="tplPuzzle"') >= 0
    && page.indexOf('data-l3="票据" data-act="tplTicket"') >= 0
    && page.indexOf('data-l3="胶片" data-act="tplFilm"') >= 0);
-// R1.4.11：「系统维护」拆成「更新和恢复」+「其他」，两者都是第 2 栏的下拉项，
-// 和 电源管理 / 热点设置 同级；不再有单独的「系统维护」分组。
-ok("R1.4.0-3 维护区只剩「更新和恢复」（其他已并入屏幕）",
-   /<summary>\s*更新和恢复/.test(page)
+// R1.4.3：单槽分区后网页 OTA 移除，维护区从「更新和恢复」改名为「恢复出厂」，
+// 仍与 电源管理 / 热点设置 同级；不再有单独的「系统维护」分组。
+ok("R1.4.3 维护区只剩「恢复出厂」（OTA 已移除）",
+   /<summary>\s*恢复出厂/.test(page)
    && !/<summary>\s*其他/.test(page)
-   && !/系统维护/.test(page));
+   && !/系统维护/.test(page)
+   && !/更新和恢复/.test(page));
 ok("R1.4.0 upload jumps into compose",
    js.indexOf("autoCompose = true") >= 0
    && js.indexOf('if (autoCompose)') >= 0
@@ -168,7 +169,7 @@ ok("R1.4.2 屏幕设置：上下颠倒搬进固件（页面不再转 180°）+ �
    && js.indexOf("rot180Payload") < 0
    && js.indexOf("cfg.vrot") < 0
    /* 开关必须写设备（postSettings），不是存浏览器 */
-   && js.indexOf("postSettings({ vrot: on }") >= 0
+   && js.indexOf("postSettings({ vrot: on }, function()") >= 0
    && js.indexOf('$("vrot").checked = !!s.vrot;') >= 0
    /* 固件侧：字段 / NVS 键 / 驱动分支一条不少 */
    && settingsH.indexOf("uint8_t  vrot;") >= 0
@@ -178,7 +179,7 @@ ok("R1.4.2 屏幕设置：上下颠倒搬进固件（页面不再转 180°）+ �
    && mainC.indexOf("epd_set_vrot(settings_get()->vrot != 0);") >= 0
    && epdDrvC.indexOf("void epd_set_vrot(bool on)") >= 0
    /* 整帧与局部刷都必须走同一条 vrot 分支，否则会出现「照片颠倒了、局部没颠倒」 */
-   && epdDrvC.indexOf("if (s_vrot) {\n            err = spi_tx(buf + (size_t)j * RB, RB);") >= 0
+   && /if \(s_vrot\) \{\s*err = spi_tx\(buf \+ \(size_t\)j \* RB, RB\);/.test(epdDrvC)
    && epdDrvC.indexOf("fn(s_vrot ? j : (H - 1 - j), src, ctx);") >= 0
    /* 反例：hflip 这个死开关不许在任何地方复活 */
    && settingsH.indexOf("hflip") < 0
@@ -467,29 +468,26 @@ ok("R1.2.2 固件侧：升级只清废弃键、不重置用户设置",
    rfu.indexOf("DROP_KEYS") >= 0 && rfu.indexOf('"a1_mode"') >= 0
    && rfu.indexOf('"a11_var"') >= 0 && rfu.indexOf("s_cfg = DEFAULTS") < 0
    && rfu.indexOf('"sleep_s"') < 0);
-// R1.2.0（FB-015）：版本号由 fw/page 两套合并为 MOINK_VERSION 一套；
-//   固件与控制页合并到同一入口 /api/upload，由固件按请求体首块内容嗅探分流。
-ok("R1.2.0/R1.4.0 统一升级入口 UI (upFile/upGo/upmsg，只收 .bin)",
-   page.includes('id="upFile"') && page.includes('id="upGo"')
-   && page.includes('class="savestate" id="upmsg"')
-   && page.includes('accept=".bin"') && !page.includes('accept=".bin,.html,.htm"')
-   && !page.includes('id="webClear"'));   /* R1.4.0：页面热更整体移除 */
-ok("R1.2.0 旧的两个入口与同步复选框已删",
-   page.indexOf('id="fwFile"') < 0 && page.indexOf('id="fwGo"') < 0
-   && page.indexOf('id="webFile"') < 0 && page.indexOf('id="webGo"') < 0
-   && page.indexOf("fwSyncPage") < 0 && page.indexOf("sync_page") < 0);
-ok("R1.2.0 单一入口常量 + 无旧路由残留",
-   js.indexOf('var UP_URL = "http://192.168.4.1/api/upload";') >= 0
-   && js.indexOf("OTA_URL") < 0 && js.indexOf('"/api/ota"') < 0
-   && page.indexOf('"/api/ota"') < 0);
-ok("R1.2.0 双端同规则嗅探 (sniffKind + readHead, 固件 0xE9 / 页面 <!doctype)",
-   js.indexOf("function sniffKind(bytes)") >= 0
-   && js.indexOf("function readHead(file, cb)") >= 0
-   && js.indexOf("bytes[0] === 0xE9") >= 0
-   && js.indexOf('head.indexOf("<!doctype")') >= 0
-   && js.indexOf("改 sniffKind() 必须同步改 src/ota_web.c 的 sniff_kind()") >= 0);
-ok("R1.2.0 固件重启导致响应可能收不到 -> sentAll 兜底",
-   js.indexOf("var sentAll = false") >= 0 && js.indexOf("if (isFw && sentAll)") >= 0);
+// R1.4.3：固件改单槽分区，网页 OTA 升级整体移除。
+//   以下断言反向验证 OTA 代码确实删干净，防止误合回流；
+//   恢复出厂 (factory) 与清残影 (clearBtn) 必须保留。
+ok("R1.4.3 网页 OTA 入口 UI 已移除",
+   page.indexOf('id="upFile"') < 0 && page.indexOf('id="upGo"') < 0
+   && page.indexOf('id="upmsg"') < 0 && page.indexOf('id="otabar"') < 0
+   && page.indexOf('id="otamsg"') < 0 && page.indexOf('accept=".bin"') < 0);
+ok("R1.4.3 OTA 前端逻辑已移除",
+   js.indexOf("var UP_URL") < 0 && js.indexOf("function sniffKind") < 0
+   && js.indexOf("function readHead") < 0 && js.indexOf("var sentAll") < 0
+   && js.indexOf("/api/upload") < 0);
+ok("R1.4.3 OTA 后端已移除（单槽无第二槽可写）",
+   !fs.existsSync(path.join(__dirname, "..", "src", "ota_web.c"))
+   && !fs.existsSync(path.join(__dirname, "..", "src", "ota_web.h"))
+   && mainC.indexOf("ota_web_register") < 0
+   && mainC.indexOf("ota_web_confirm") < 0);
+ok("R1.4.3 恢复出厂与清残影保留",
+   page.indexOf('id="factory"') >= 0 && page.indexOf('id="clearBtn"') >= 0
+   && js.indexOf('$("factory").addEventListener') >= 0
+   && js.indexOf('$("clearBtn").addEventListener') >= 0);
 // R1.1.3（FB-014）：设置项就地保存状态（不再依赖图片页里不可见的 #msg）+ 保存后回读核对
 ok("R1.1.3 就地状态位 3 处 (sleepmsg/apmsg/panelmsg)",
    page.indexOf('class="savestate" id="sleepmsg"') >= 0
@@ -1253,12 +1251,12 @@ ok("2026-11-29 错误提示统一成人话（不再外露英文短句 / TypeErro
    && js.indexOf('jsErrText(e, "合成画面")') >= 0
    && js.indexOf('jsErrText(e, "读取大图")') >= 0);
 
-ok("2026-11-29 提示与事实对齐（耗时 / OTA 是否重置设置 / 探测等待）",
-   js.indexOf("约 10~40 秒，成功后自动更新勾选") >= 0
-   && js.indexOf("设置与图库都会保留") >= 0
-   && js.indexOf("设备设置已重置") < 0
-   && js.indexOf("未联网时最多等 15 秒") < 0
-   && js.indexOf("改用 USB 线刷") >= 0);
+ok("R1.4.3 提示与事实对齐（单槽线刷 / 探测等待）",
+   page.indexOf("约 10~40 秒，成功后自动更新勾选") >= 0
+   && page.indexOf("单槽分区") >= 0
+   && page.indexOf("整包线刷") >= 0
+   && page.indexOf("设置与图库都会保留") < 0
+   && page.indexOf("未联网时最多等 15 秒") < 0);
 
 ok("2026-11-29 刷机脚本双模式：整包 / 保留 NVS",
    flashPy.indexOf("def choose_mode(preset, port, binfile, size)") >= 0
@@ -1307,7 +1305,7 @@ ok("构图旋转：照片不被 img{max-width:100%} 夹扁，且与取景框同�
    && js.indexOf("if (typeof resetStageView === \"function\") resetStageView();") >= 0);
 
 // =====================================================================
-// R1.4.2：驱动提速 / 局部黑白快刷（不并入 PR #9 的 HEIC 与蓝灯）
+// R1.4.2：驱动提速 / 局部黑白快刷（R1.4.3 起 HEIC 与蓝灯已并入，单槽分区承载）
 // =====================================================================
 ok("R1.4.2 驱动：BUSY 改等下降沿（删掉固定 14 s 猜时间）+ SPI 4 MHz",
    epdDrvC.indexOf("static int epd_wait_drive(") >= 0
@@ -1336,12 +1334,13 @@ ok("R1.4.2 局部快刷：自定义 LUT + 整行带宽 + 2bit 动作位 + ptest 
    /* 局部刷是 A1 专属，A0 必须明确拒绝 */
    && epdDrvC.indexOf("if (!s_prof->linear) return -1;") >= 0);
 
-/* 明确不并入：HEIC 解码器 338 KB（占 OTA 槽 23%）、唤醒键蓝灯 */
-ok("R1.4.2 不并入 PR #9：无 heic2any / 无蓝灯",
-   !fs.existsSync(path.join(__dirname, "..", "src", "heic_js.h"))
-   && !fs.existsSync(path.join(__dirname, "..", "page", "vendor", "heic2any.min.js"))
-   && js.indexOf("heic2any") < 0
-   && mainC.indexOf("KEY_LED_GPIO") < 0);
+/* R1.4.3：dev 的 HEIC + 蓝灯已合并进 main 路线（原 R1.4.2「不并入」断言已过期）。
+   改为正向验证两个特性都在，且单槽分区已为它们腾出容量。 */
+ok("R1.4.3 HEIC 解码器 + 唤醒键蓝灯已并入",
+   fs.existsSync(path.join(__dirname, "..", "src", "heic_js.h"))
+   && fs.existsSync(path.join(__dirname, "..", "page", "vendor", "heic2any.min.js"))
+   && js.indexOf("heic2any") >= 0
+   && mainC.indexOf("KEY_LED_GPIO") >= 0);
 
 /* 2026-12-06：第三种模式叫「看板」，不是「自动刷新」；看板离开网络没内容，
    所以画布上要有配网提示条，设置（间隔/城市）都收在看板面板里。 */
@@ -1359,8 +1358,8 @@ ok("R1.4.3 看板：模式更名 + 未联网提示 + 设置收进看板面板",
    && /data-pane="auto"[\s\S]{0,2400}id="tplMin"/.test(page)
    && /data-pane="auto"[\s\S]{0,2400}id="tplCity"/.test(page)
    && /data-pane="auto"[\s\S]{0,2400}id="tplSel"/.test(page)
-   && js.indexOf('bdGoPair') >= 0 && js.indexOf('netDetails') >= 0
-   && js.indexOf("设备还没联网，先配网再刷") >= 0);
+   && page.indexOf('id="bdGoPair"') >= 0 && page.indexOf('id="netDetails"') >= 0
+   && page.indexOf("先配网，看板才有内容") >= 0);
 
 ok("R1.4.3 设备端模板：V5 版式 + 天气图形按真实天气画",
    uiC.indexOf("draw_dashed_round_rect") >= 0
@@ -1397,7 +1396,7 @@ ok("R1.4.3-7 V5 六套模板（无时钟）/ 圆角 / 统一标线 / 印章 / �
    && page.indexOf("时钟 · 大字") < 0
    && page.indexOf("日历 C · 极简") >= 0
    && page.indexOf("天气 C · 三日") >= 0
-   && js.indexOf("n.connected && !autoFetched") >= 0);
+   && js.indexOf("if (n.connected){") >= 0);
 
 /* R1.4.3-9：统一矢量字库（汉字/数字/字母同源、同一 em 盒、中线对齐） */
 ok("R1.4.3-9 统一矢量字库 —— 汉字/数字/字母同源、同一 em 盒、中线对齐",

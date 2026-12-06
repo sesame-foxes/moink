@@ -56,7 +56,7 @@ JS_ORDER = [
     "37-note-ui.js",    # 便签面板接线
     "40-upload.js",     # 上传
     "41-gallery.js",    # 图槽
-    "45-screen.js",     # 自动刷新（日历/天气/时钟）
+    "45-screen.js",     # 看板（设备端渲染日历/天气/时钟）的页面接线
     "50-ui.js",         # 界面控制层
     "60-device.js",     # 设备设置
     "61-ota.js",        # 升级
@@ -221,6 +221,10 @@ def main():
 
     used = set(re.findall(r'\$\("([A-Za-z0-9_-]+)"\)', js))
     used |= set(re.findall(r'getElementById\("([A-Za-z0-9_-]+)"\)', js))
+    # 45-screen.js 用自己的 el(id) 包一层 getElementById，不认它会把
+    # bdNet / tplSave 这些「HTML 有、JS 也在用」的 id 误报成多余 ——
+    # R1.4.3 看板模块丢失时正是靠这个提示才看出端倪，别再退回去。
+    used |= set(re.findall(r'\bel\("([A-Za-z0-9_-]+)"\)', js))
     missing = sorted(
         u for u in used
         if u not in html_ids and not ID_EXEMPT_RE.match(u)

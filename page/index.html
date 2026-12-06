@@ -114,8 +114,8 @@ font-size:12.5px; font-weight:700; line-height:1.35;
 .savestate.ok{ background:var(--ok-l); color:var(--ok); }
 .savestate.warn{ background:var(--warn-l); color:var(--warn); }
 .savestate.err{ background:var(--err-l); color:var(--err); }
-#bar,#bar2{ display:none; height:8px; background:#eee6da; border-radius:99px; overflow:hidden; margin:10px 0; }
-#fill,#fill2{ height:100%; width:0; background:var(--acc); border-radius:99px; transition:width .15s; }
+#bar{ display:none; height:8px; background:#eee6da; border-radius:99px; overflow:hidden; margin:10px 0; }
+#fill{ height:100%; width:0; background:var(--acc); border-radius:99px; transition:width .15s; }
 #vEdit{
 position:relative;
 width:100%; height:100%; min-width:0;
@@ -1742,12 +1742,8 @@ placeholder="一行一块，回车换行" style="flex:1 1 auto; min-height:92px"
 <div class="hint">引脚改动<b>需重启才生效</b>。改错导致屏不亮时，按住唤醒键 20 秒可恢复出厂。</div>
 </details>
 <details>
-<summary>更新和恢复</summary>
-<input type="file" id="upFile" accept=".bin" style="width:100%">
-<div class="row"><button class="mini" id="upGo">上传并升级</button><span class="savestate" id="upmsg"></span></div>
-<div class="hint">选 <b>.bin</b> 固件上传：控制页随固件一并更新，<b>设置与图库都会保留</b>，设备自动重启。</div>
-<div id="otabar"><div id="bar2"><div id="fill2"></div></div></div>
-<p id="otamsg" class="hint"></p>
+<summary>恢复出厂</summary>
+<div class="hint">R1.4.3 起为单槽分区，网页固件升级已移除；更新固件请用随附的整包线刷工具。</div>
 <button class="danger" id="factory" style="width:100%;margin-top:12px">恢复出厂设置</button>
 </details>
 </div>
@@ -7313,80 +7309,6 @@ $("saveGpioReboot").addEventListener("click", function(){
 postSettings(gpioFields(), function(){ rebootDevice(); }, "gpiomsg", "✓ 已保存，正在重启…");
 });
 
-var UP_URL = "http://192.168.4.1/api/upload";
-function sniffKind(bytes){
-if (bytes.length && bytes[0] === 0xE9) return "fw";
-var head = "";
-for (var i = 0; i < bytes.length && i < 1024; i++) head += String.fromCharCode(bytes[i]);
-head = head.toLowerCase();
-return (head.indexOf("<!doctype") >= 0 || head.indexOf("<html") >= 0) ? "page" : "";
-}
-function readHead(file, cb){
-var fr = new FileReader();
-fr.onload  = function(){ cb(new Uint8Array(fr.result)); };
-fr.onerror = function(){ cb(new Uint8Array(0)); };
-fr.readAsArrayBuffer(file.slice(0, 1024));
-}
-$("upGo").addEventListener("click", function(){
-var f = $("upFile").files[0];
-if (!f){ saveState("upmsg", "err", "✗ 请先选择固件文件（.bin）"); return; }
-if (LOCAL_PREVIEW){ saveState("upmsg", "warn", "⚠ 本地预览（未连设备）：无法上传"); return; }
-readHead(f, function(bytes){
-var kind = sniffKind(bytes);
-if (kind !== "fw"){
-saveState("upmsg", "err", "✗ 只支持固件镜像（.bin）");
-$("otamsg").textContent = "R1.4.0 起控制页随固件发布，不再单独上传 .html";
-return;
-}
-var isFw = true;
-$("otamsg").textContent = "上传固件中…（设备随后自动重启）　目标 192.168.4.1";
-saveState("upmsg", "busy", "上传固件中…");
-var xhr = new XMLHttpRequest();
-var sentAll = false, reported = false;
-function bad(text){
-if (reported) return;
-reported = true;
-$("otabar").style.display = "none";
-saveState("upmsg", "err", text);
-$("otamsg").textContent = text;
-}
-xhr.open("POST", UP_URL);
-xhr.upload.onprogress = function(e){
-if (e.lengthComputable){
-$("otabar").style.display = "block";
-$("fill2").style.width = Math.round(e.loaded / e.total * 100) + "%";
-if (e.loaded >= e.total) sentAll = true;
-}
-};
-xhr.onload = function(){
-if (reported) return;
-reported = true;
-$("otabar").style.display = "none";
-if (xhr.status !== 200){
-var why = (xhr.status === 400) ? "（文件类型无法识别）"
-: (xhr.status === 404) ? "（设备上没有升级入口，固件过旧 —— 请改用 USB 线刷）" : "";
-bad("✗ 上传失败：设备返回 " + xhr.status + why);
-return;
-}
-saveState("upmsg", "ok", "✓ 固件已写入，设备重启中…");
-$("otamsg").textContent = "固件升级成功，设备重启中…（约 45 秒，期间勿断电，之后刷新本页；"
-+ "设置与图库都会保留）";
-};
-xhr.onerror = function(){
-if (isFw && sentAll){
-if (reported) return;
-reported = true;
-$("otabar").style.display = "none";
-saveState("upmsg", "ok", "✓ 已发送完毕，设备正在重启…");
-$("otamsg").textContent = "固件已发送完毕，设备重启中…（约 45 秒，期间勿断电，之后刷新本页；"
-+ "设置与图库都会保留）";
-return;
-}
-bad("✗ 上传失败：连接中断（请确认已连接 MoInk 热点）");
-};
-xhr.send(new Blob([f], { type: "text/plain" }));
-});
-});
 $("clearBtn").addEventListener("click", function(){
 msg("残影清理已开始（约 30~60 秒，期间不要上传）…", "");
 fetch(api("/api/clear?cycles=2"), { method: "POST" }).then(function(r){

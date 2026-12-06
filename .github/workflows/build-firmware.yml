@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '固件文件名标签（默认 R1.4.1）'
+        description: '固件文件名标签（留空则自动从 src/version.h 读取，如 R1.4.3）'
         required: false
-        default: 'R1.4.1'
+        default: ''
       commit_to_repo:
         description: '是否把新固件提交回 flash_kit/ 并推送（会触发新构建，慎用）'
         type: boolean
@@ -29,6 +29,25 @@ jobs:
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
+
+      # 版本标签统一来源：优先手动输入，其次 R* 标签名，最后从 version.h 读取。
+      # 避免在 workflow 里写死版本号导致发新版后产物文件名不跟着走。
+      - name: 确定版本标签
+        id: ver
+        run: |
+          INPUT="${{ github.event.inputs.tag }}"
+          if [ -n "$INPUT" ]; then
+            TAG="$INPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/R* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG=$(grep -oE 'MOINK_VERSION[[:space:]]+"[^"]+"' src/version.h | head -1 | grep -oE '"[^"]+"' | tr -d '"')
+          fi
+          if [ -z "$TAG" ]; then
+            echo "无法从 version.h 读取版本号"; exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "固件版本标签: $TAG"
 
       - name: 设置 Python
         uses: actions/setup-python@v5
@@ -97,14 +116,16 @@ jobs:
       # ---------- 打包 ----------
       - name: 打包 app 与 merged 固件
         run: |
-          TAG="${{ github.event.inputs.tag || 'R1.4.1' }}"
+          TAG="${{ steps.ver.outputs.tag }}"
+          # 清理旧版本的产物，避免通配符把历史版本的 bin/zip 一起传上 Release
+          rm -f moink_*_app.bin moink_*_merged.bin MoInk-FlashKit-*.zip
           python tools/package_bins.py "$TAG"
           ls -la moink_*_app.bin moink_*_merged.bin
 
       # 把固件装进 flash_kit/ 并打包成一键刷机包 zip
       - name: 组装一键刷机包
         run: |
-          TAG="${{ github.event.inputs.tag || 'R1.4.1' }}"
+          TAG="${{ steps.ver.outputs.tag }}"
           python tools/package_flashkit.py "$TAG"
           echo "--- flash_kit 内容 ---"
           ls -la flash_kit/
@@ -164,7 +185,7 @@ jobs:
       - name: 提交固件回仓库（可选）
         if: github.event_name == 'workflow_dispatch' && inputs.commit_to_repo
         run: |
-          TAG="${{ github.event.inputs.tag || 'R1.4.1' }}"
+          TAG="${{ steps.ver.outputs.tag }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "flash_kit/moink_${TAG}_app.bin" "flash_kit/moink_${TAG}_merged.bin"

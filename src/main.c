@@ -11,7 +11,6 @@
  *   captive   DNS 劫持 + OS 探测劫持（连上即弹控制页）
  *   frame     帧接收（16B 头 + CRC16 校验）+ 显示触发
  *   power     电池 ADC / 深睡 / 唤醒源 / 空闲休眠
- *   ota_web   OTA 双槽升级入口（R1.4.0 起只管固件，页面随固件走）
  *
  * 路由：
  *   GET  /                控制页（内嵌 gzip，R1.4.0 起唯一来源）
@@ -22,7 +21,6 @@
  *   GET  /api/scan        扫描附近 WiFi（配网用，阻塞 1~2 s）
  *   GET/POST /api/remote  远程图槽状态 / 立即同步 / 探测清单（R1.4.0）
  *   POST /api/frame       传图
- *   POST /api/upload      ★唯一升级入口（只收 .bin 固件）
  *   GET  /api/ptest       局部黑白快刷自检（R1.4.2，调试用）
  *   POST /api/clear       残影清理
  *   POST /api/reboot      重启设备（GPIO 设置改后由页面调用）
@@ -58,7 +56,6 @@
 #include "captive.h"
 #include "frame.h"
 #include "power.h"
-#include "ota_web.h"
 #include "store.h"
 #include "net_fetch.h"
 
@@ -1377,8 +1374,6 @@ static httpd_handle_t start_server(void)
         }
     }
 
-    ota_web_register(server);
-
     /* 必须在所有业务路由之后注册：OS 探测路径此前直接 404，根本进不了首页。
        兜底 GET 同时覆盖带查询参数的探测与厂商自定义路径。 */
     const httpd_uri_t captive = {
@@ -1797,8 +1792,6 @@ void app_main(void)
     } else {
         ESP_LOGI(TAG, "button wake: keep last frame, skip auto render");
     }
-
-    ota_web_confirm();
 
     ESP_LOGI(TAG, "ready: %s @ http://192.168.4.1 (heap %lu)",
              netif_ap_ssid(), (unsigned long)esp_get_free_heap_size());

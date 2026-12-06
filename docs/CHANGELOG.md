@@ -46,6 +46,60 @@
 
 ---
 
+## [R1.4.3] 2026-12-07 —— 修改版（合并主线，删除ota更新以换取更大的空间）
+
+在 R1.4.3 正式版基础上，把 dev 分支的 HEIC 解码与唤醒键蓝灯合并进主线，
+并把分区表改为**单 app 槽**，彻底移除网页 OTA 升级，牺牲升级便利性以腾出空间容纳两路特性。
+
+### 修改
+- **合并主线**：main（R1.4.3 看板 / 天气三路兜底 / 穿衣带伞建议 / 矢量字库）
+  与 dev（HEIC 选图 / 唤醒键蓝灯）变基合并，双方特性共存。
+- **分区表单槽化**（`partitions.csv`）：删除 `ota_1`，`ota_0` 由 1408 KB 扩到
+  2816 KB（0x10000–0x2D0000）；`scratch`（0x2D0000）与 `store`（0x2F0000）
+  起始地址一动不动，已有轮播图数据完整保留。分区表 6 项：
+  nvs / otadata / phy / ota_0 / scratch / store。
+- **删除网页 OTA 升级**：单槽无第二槽可写，OTA 物理上不可用，故连同代码一并清除。
+  - 前端：`61-ota.js` 的上传逻辑（`UP_URL` / `sniffKind` / `readHead` / 上传 handler）、
+    `02-body.html` 的 OTA 控件、`01-style.css` 的 `#bar2`/`#fill2` 进度条样式；
+    「更新和恢复」面板改名「恢复出厂」。**清残影与恢复出厂两个入口保留**。
+  - 后端：删除 `src/ota_web.c` / `ota_web.h`（`/api/upload` 路由与 OTA 写入），
+    `main.c` 移除 `ota_web_register()` / `ota_web_confirm()` 调用，`CMakeLists.txt` 移除该源文件。
+  - 门禁：`smoke_page.js` 中验证 OTA 存在的断言改为反向验证（确认清除干净），
+    「无 heic2any / 无蓝灯」过期断言改为正向验证 HEIC + 蓝灯已并入。
+
+### 新增
+- 页面内提示：维护区注明「R1.4.3 起为单槽分区，网页固件升级已移除；更新固件请用随附的整包线刷工具」。
+
+### 涉及文件
+- `partitions.csv`（单槽化）
+- `page/src/61-ota.js`、`02-body.html`、`01-style.css`（前端 OTA 移除）
+- `src/ota_web.c`、`ota_web.h`（删除）、`src/main.c`、`src/CMakeLists.txt`（后端 OTA 移除）
+- `page/build.py`（移除过期的 `45-screen.js` 幽灵模块引用——该文件在 main 与 dev 均不存在，
+  看板功能实际写在 `50-ui.js` / `02-body.html` / `01-style.css`）
+- `tools/smoke_page.js`（断言更新）
+- 重建生成：`page/index.html`（271,251 B）、`page/index.dev.html`、`src/index_html.h`（gzip 76,556 B）
+
+### 影响范围与注意事项
+- **⚠️ 升级到本版必须整包线刷 `moink_R1.4.3_merged.bin`（写 0x0），不能 OTA**：
+  本版分区表有变，分区表只能靠整包线刷改写；从本版起网页 OTA 永久失效，
+  以后每次固件更新都走整包线刷（刷机包内 `app.bin` 仅供 esptool 直写 0x10000）。
+- `store` 起点 0x2F0000 未动，已有轮播图与设置完整保留。
+- HEIC 解码器 `heic_js_gz` 337,727 B（占单槽 11.7%）与字库 126 KB 均保留，
+  单槽 2816 KB 提供充足余量。
+- 只删 OTA 业务代码节省空间有限：Flash −8.3 KB、RAM −4 KB
+  （ESP-IDF 底层 `app_update`/`esp_ota` 组件仍在链接）。空间问题的根本解决靠单槽分区。
+- `smoke_page.js` 尚有 3 条 R1.4.3 上游遗留的过期断言 FAIL（vrot / 看板 / 模板），
+  与本版改动无关；本版新增与修改的 7 条断言全部 PASS。
+
+### 验证
+- 编译 SUCCESS：Flash 52.9%（1,526,190 B / 2,883,584 B）/ RAM 23.5%（77,052 B）。
+- ELF 符号：`ota_web` 0 个、`factory_handler` 1 个 → OTA 已清除、恢复出厂保留。
+- 页面 R1.4.3：含 HEIC / 看板 / factory，无 `/api/upload`。
+- 产物：`moink_R1.4.3_merged.bin`（1,592,448 B）+ `_app.bin`（1,526,912 B）
+  + `MoInk-FlashKit-R1.4.3.zip`（2,289,940 B）。
+
+---
+
 ## [R1.4.3] 2026-12-07 —— 正式版（自 R1.4.1 起的累计批次合并发布）
 
 把 R1.4.3-1 ~ -20 这一整条本地批次合并成正式版。要点见 `MoInk-FlashKit-R1.4.3.zip`

@@ -9,11 +9,13 @@
     python tools/extract_release_notes.py R1.4.1 -o release-body.md
 
 设计要点：
-    * 版本标题形如 `## [R1.4.1] 2026-11-29 —— ...`，同一版本可能有多条
+    * 版本标题形如 `## [R1.4.3] 2026-12-07 —— ...`，同一版本可能有多条
       （如 R1.4.1 的「阻塞治理」与「HEIC 兼容」），全部按原文顺序收录。
-    * 截取范围：从第一个 `## [<tag>]` 到下一个 `## [` 之前；但同版本的
-      后续条目要继续收录，所以实际是收集所有 `## [<tag>]` 块直到遇到
-      第一个「不同版本」的 `## [` 标题为止。
+    * **批次子条目也要收录**：`## [R1.4.3-19]` / `R1.4.3-7` 这类本地批次
+      属于 R1.4.3 的开发过程，发 Release 时同样要展示。匹配规则为
+      `<tag>` 本身或 `<tag>-<数字>`，不会误匹配 R1.4.30 等其它版本。
+    * 截取范围：收集所有属于该版本（含批次）的连续块，直到遇到第一个
+      「不属于该版本」的 `## [` 标题为止（如 R1.4.3 系列之后是 R1.4.2-12）。
     * 去掉维护规则/模板等干扰段落，只保留真实更新条目。
 """
 import re
@@ -29,6 +31,9 @@ def extract(tag):
         lines = f.read().splitlines()
 
     header_re = re.compile(r"^## \[([^\]]+)\]")
+    # 精确匹配 tag，或 tag 后跟 -数字 的本地批次（R1.4.3-19 / R1.4.3-7 …）。
+    # 用 \Z 收尾，避免把 R1.4.30、R1.4.3-rc1 之类误判进来。
+    member_re = re.compile(r"^%s(?:-\d+)?\Z" % re.escape(tag))
     blocks = []
     capturing = False
     cur = []
@@ -37,14 +42,14 @@ def extract(tag):
         m = header_re.match(line)
         if m:
             ver = m.group(1)
-            if ver == tag:
+            if member_re.match(ver):
                 capturing = True
                 if cur:
                     blocks.append("\n".join(cur).rstrip())
                 cur = [line]
                 continue
             elif capturing:
-                # 遇到不同版本的标题 → 结束
+                # 遇到不属于该版本（含批次）的标题 → 结束
                 if cur:
                     blocks.append("\n".join(cur).rstrip())
                 cur = []  # 防止循环外再次 append 造成最后一块重复
