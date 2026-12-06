@@ -1284,7 +1284,7 @@ ok("R1.4.1 连接状态有心跳，且不拿 /api/info 轮询（那会把设备�
 ok("R1.4.1 浏览器只缓存白名单：特效 / 模板 / 文字不跨会话（便签正文除外）",
    js.indexOf('var LS_KEEP = ["geomW", "geomH", "m16rot", "noteDoc"];') >= 0
    && !/LS_KEEP\s*=\s*\[[^\]]*"(mode|tpl|dither|brightness|objsImg|objsNote)"/.test(js)
-   && js.indexOf("_saveNow();\n}") >= 0);
+   && /_saveNow\(\);\r?\n\}/.test(js));
 
 ok("R1.4.1 图签 + 换图只在裁剪页，换图用强调橙",
    page.indexOf("#refile{ display:none;") >= 0
