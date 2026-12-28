@@ -94,6 +94,8 @@ jobs:
 
       # ---------- 编译固件 ----------
       - name: 编译 ESP32-C3 固件
+        # R1.5.0：固件按硬件变体编译期固定（platformio.ini 的 6 个 env），
+        # 不带 -e 时 PlatformIO 编译 default_envs 列出的全部变体。
         # PYTHONUTF8=1 确保分区表里的 UTF-8 中文注释被正确解码
         # 打印环境版本，便于和本地对比产物差异（platformio.ini 已锁定 platform=8.0.0）
         run: |
@@ -101,17 +103,19 @@ jobs:
           python -m platformio pkg list --global | grep -E 'espressif32|framework-espidf|toolchain-riscv32' || true
           git rev-parse --short HEAD
           echo "================"
-          PYTHONUTF8=1 python -m platformio run -e moink
+          PYTHONUTF8=1 python -m platformio run
 
       # Linux 上一般不需要，但保险起见确保分区表产物存在
       - name: 确保 partitions.bin 存在
         run: |
-          if [ ! -f .pio/build/moink/partitions.bin ]; then
-            echo "partitions.bin 缺失，用 ESP-IDF 工具重新生成"
-            IDF_PART=$(find ~/.platformio/packages/framework-espidf/components/partition_table -name gen_esp32part.py | head -1)
-            python "$IDF_PART" --verify partitions.csv .pio/build/moink/partitions.bin
-          fi
-          ls -la .pio/build/moink/*.bin
+          for env in moink_fly moink_fpc_old moink_fpc_new moink_fpc_dec moink_board_old moink_board_new; do
+            if [ ! -f ".pio/build/$env/partitions.bin" ]; then
+              echo "partitions.bin 缺失（$env），用 ESP-IDF 工具重新生成"
+              IDF_PART=$(find ~/.platformio/packages/framework-espidf/components/partition_table -name gen_esp32part.py | head -1)
+              python "$IDF_PART" --verify partitions.csv ".pio/build/$env/partitions.bin"
+            fi
+          done
+          ls -la .pio/build/moink_*/*.bin
 
       # ---------- 打包 ----------
       - name: 打包 app 与 merged 固件
@@ -188,7 +192,7 @@ jobs:
           TAG="${{ steps.ver.outputs.tag }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "flash_kit/moink_${TAG}_app.bin" "flash_kit/moink_${TAG}_merged.bin"
+          git add flash_kit/moink_${TAG}_*_app.bin flash_kit/moink_${TAG}_*_merged.bin
           if git diff --cached --quiet; then
             echo "flash_kit 固件无变化，跳过提交"
           else

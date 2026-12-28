@@ -3,11 +3,14 @@
 """把编译产物装入 flash_kit/ 并打包成一键刷机包 zip。
 
 用法：
-    python tools/package_flashkit.py [tag]        # tag 默认 R1.4.1
+    python tools/package_flashkit.py [tag]        # tag 默认 R1.5.0
+
+R1.5.0 起固件按硬件变体编译（6 个变体 × 2 份 = 12 个 bin），本脚本把
+根目录下全部 moink_<tag>_<hw>_app.bin / moink_<tag>_<hw>_merged.bin 打进 zip。
 
 流程：
     1. 把 flash_kit/ 里的脚本 / bat / 说明打成 zip 的 flash_kit/ 子目录
-    2. 把根目录的 moink_<tag>_app.bin / moink_<tag>_merged.bin 放到 zip 根目录
+    2. 把根目录的 moink_<tag>_<hw>_*.bin 放到 zip 根目录
        —— flash_on_pc.py 用 ROOT=dirname(HERE) 在「上一级」找 merged.bin，
           所以 bin 必须在 flash_kit/ 的上一级，不能塞进 flash_kit/ 里
 
@@ -26,17 +29,31 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 KIT = os.path.join(ROOT, "flash_kit")
 
+# 与 package_bins.py 的 HW_VARIANTS 保持一致（镜像名里的硬件标识）
+HW_IDS = ["fly", "fpc_old", "fpc_new", "fpc_dec", "board_old", "board_new"]
+
 
 def main():
-    tag = sys.argv[1] if len(sys.argv) > 1 else "R1.4.1"
-    app = os.path.join(ROOT, "moink_%s_app.bin" % tag)
-    merged = os.path.join(ROOT, "moink_%s_merged.bin" % tag)
+    tag = sys.argv[1] if len(sys.argv) > 1 else "R1.5.0"
 
-    for p in (app, merged):
-        if not os.path.isfile(p):
-            print("!! 缺少编译产物：%s" % p)
-            print("   请先运行 python tools/package_bins.py %s" % tag)
-            return 1
+    # 收集本版本全部变体的 bin（app + merged 各 6 个，共 12 个）
+    bins = []
+    missing = []
+    for hw in HW_IDS:
+        for kind in ("app", "merged"):
+            p = os.path.join(ROOT, "moink_%s_%s_%s.bin" % (tag, hw, kind))
+            if os.path.isfile(p):
+                bins.append(p)
+            else:
+                missing.append(os.path.basename(p))
+
+    if missing:
+        print("!! 缺少编译产物：%s" % ", ".join(missing))
+        print("   请先运行 python tools/package_bins.py %s" % tag)
+        return 1
+    if not bins:
+        print("!! 未找到任何 %s 变体固件" % tag)
+        return 1
 
     # 1. 打包 zip：flash_kit/ 子目录放脚本/bat/说明，bin 放 zip 根目录
     out = os.path.join(ROOT, "MoInk-FlashKit-%s.zip" % tag)
@@ -68,10 +85,10 @@ def main():
             add_entry(zf, "flash_kit/" + name, path, force_crlf=name.lower().endswith(".bat"))
 
         # 固件 bin 放 zip 根目录（= flash_on_pc.py 的 ROOT 上一级）
-        for p in (app, merged):
+        for p in bins:
             add_entry(zf, os.path.basename(p), p)
 
-    print("wrote %s (%d B)" % (out, os.path.getsize(out)))
+    print("wrote %s (%d B，含 %d 个固件 bin)" % (out, os.path.getsize(out), len(bins)))
     return 0
 
 
