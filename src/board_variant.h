@@ -44,7 +44,7 @@
   #define MOINK_HW_NAME      "FPC 老排线"
   #define MOINK_HAS_SELF_LOCK 1
   #define MOINK_HAS_SYSTEM_LED 0
-  #define MOINK_HAS_KEY_LED  0
+  #define MOINK_HAS_KEY_LED  1   /* 蓝灯定在 GPIO8（板载 SuperMini，低电平亮） */
   #define MOINK_FPC_OLD      1
   /* 排线：ADC0 WAKE1 SCK7 MOSI10 CS6 DC5 RST4 BUSY3，自锁 GPIO2 */
   #define MOINK_PIN_ADC      0
@@ -60,7 +60,7 @@
   #define MOINK_HW_NAME      "FPC 新排线"
   #define MOINK_HAS_SELF_LOCK 1
   #define MOINK_HAS_SYSTEM_LED 0
-  #define MOINK_HAS_KEY_LED  0
+  #define MOINK_HAS_KEY_LED  1   /* 蓝灯定在 GPIO8（板载 SuperMini，低电平亮） */
   #define MOINK_FPC_OLD      0
   #define MOINK_PIN_ADC      0
   #define MOINK_PIN_WAKE     1
@@ -107,7 +107,7 @@
   #define MOINK_HW_NAME      "FPC 12月改版"
   #define MOINK_HAS_SELF_LOCK 1
   #define MOINK_HAS_SYSTEM_LED 0
-  #define MOINK_HAS_KEY_LED  0
+  #define MOINK_HAS_KEY_LED  1   /* 蓝灯定在 GPIO8（板载 SuperMini，低电平亮） */
   #define MOINK_FPC_OLD      0
   /* 免飞线 FPC 2026-12 改版（立创 oshwhub.com/atunverse/project_vsdyxtvl）：
      带 CH213K；GPIO1 与 GPIO2 互换 → 唤醒键 GPIO2、自锁 GPIO1；其余引脚同 FPC 新排线 */
