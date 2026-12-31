@@ -55,6 +55,34 @@ static const char *TAG = "epd";
 /* 行缓冲按最宽的合法帧分配：当前最大帧宽 768 -> 192 字节。 */
 #define MAX_ROW_BYTES (EPD_A1_W / 4)  /* 192 */
 
+/* ---------------- R1.5.5：A1 按参考实现用控制器额定画布 ----------------
+ *
+ * 参考项目 panyihang/3.98Inch-ESP32C3-EPD（JD79665）不做「裁到可见区」的折中，
+ * 而是老老实实写满控制器的 800x600x2bit 画布：可见 768x552 图像嵌在
+ * (x = EPD_PHYS_X_OFFSET = 32, y = 0)，其余补白 0x55（白）。
+ * 这一组常量就是它的 EPD_PHYS_* 在本仓的落点。
+ */
+#define A1_PHYS_W      800
+#define A1_PHYS_H      600
+#define A1_VIS_XOFF    32                 /* 可见区在控制器画布上的列偏移 */
+#define A1_PAD_BYTES   (A1_VIS_XOFF / 4)  /* 32 px = 8 字节（2bpp） */
+#define MAX_PHYS_ROW_BYTES (A1_PHYS_W / 4) /* 200 */
+/* 补白落在行首（参考实现 strip_phys_line(): memcpy(out + 8, strip, 192)）。
+   若真机出现 32 px 白条 / 整幅平移，把这里改成 0 即补白落到行尾 —— 只改这一行。 */
+#define A1_PAD_AT_ROW_START 1
+
+/* 把一行 192 B 可见像素放进控制器 200 B 物理行；pad_fill 决定补白区的「动作/颜色」。 */
+static void a1_phys_row(uint8_t *dst, const uint8_t *img192, uint8_t pad_fill)
+{
+    if (A1_PAD_AT_ROW_START) {
+        memset(dst, pad_fill, A1_PAD_BYTES);
+        memcpy(dst + A1_PAD_BYTES, img192, MAX_ROW_BYTES);
+    } else {
+        memcpy(dst, img192, MAX_ROW_BYTES);
+        memset(dst + MAX_ROW_BYTES, pad_fill, 1u * A1_PAD_BYTES);
+    }
+}
+
 const epd_profile_t EPD_PROFILES[EPD_PANEL_COUNT] = {
     [EPD_PANEL_A0] = { EPD_A0_W, EPD_A0_H, EPD_A0_W / 4 * EPD_A0_H, -1, 0 },
     [EPD_PANEL_A1] = { EPD_A1_W, EPD_A1_H, EPD_A1_W / 4 * EPD_A1_H,  0, 1 },
@@ -110,9 +138,9 @@ const char *epd_panel_name(epd_panel_t panel)
 }
 
 /*
- * 本帧的面板侧几何（TRES / 整窗 / 刷新区间都用它）。R1.2.2 起 A1 只有
- * 768x552 一种帧：面板侧 TRES / 刷新窗恒 768x600（多扫的 48 条栅极落在
- * 不可见边框区），768x552 帧 1:1 落在栅极 0..551。
+ * 本帧的面板侧几何（TRES / 整窗 / 刷新区间都用它）。
+ * A1（R1.5.5 起按参考实现）：TRES 恒 800x600 —— 控制器额定画布，可见 768x552 图像
+ * 由 32 px 补白嵌在 (32, 0)，多出来的 48 条栅极 + 32 列源线落在不可见边框区。
  */
 static int s_out_w = EPD_MAX_W;
 static int s_out_h = EPD_MAX_H;
@@ -121,8 +149,8 @@ static void prepare_geom(uint16_t fw, uint16_t fh)
 {
     (void)fw; (void)fh;
     if (s_panel == EPD_PANEL_A1) {
-        s_out_w = EPD_A1_W;
-        s_out_h = EPD_A1_GATES;
+        s_out_w = A1_PHYS_W;
+        s_out_h = A1_PHYS_H;
     } else {
         s_out_w = EPD_PROFILES[EPD_PANEL_A0].w;
         s_out_h = EPD_PROFILES[EPD_PANEL_A0].h;
@@ -190,32 +218,10 @@ static int epd_wait_busy(uint32_t timeout_ms)
 }
 
 /*
- * R1.4.2：等一次「刷新真正开始」——先等 BUSY 下降沿（≤ edge_ms），再等它释放。
- *
- * 背景：控制器收到 0x12 后可能有几百 ms 仍报 READY，然后才拉低 BUSY 开始驱动。
- * 老代码把这段当成「假释放」，补一个固定 14 s 睡眠：真刷 <14 s 时白等，
- * >14 s 时 0x02 会在波形中途断电（画面截断/发灰）。参考项目
- * panyihang/3.98Inch-ESP32C3-EPD 的 epd_wait_drive() 用的是等下降沿，这里照做。
- *
- * 没等到下降沿不当失败（可能是极快的局部刷新或 BUSY 常高），退回普通等释放，
- * 由 busy_ms 超时兜底 —— 宁可按老路走完，也不要在半路丢掉一次刷新。
+ * R1.4.2 的「先等下降沿再等释放」保留了判据，但 R1.5.2 把它拆成
+ * epd_wait_edge()（≤2 s，等真开始驱动）+ epd_refresh_poll()（长等待交给调用方
+ * 轮询，不再占死 CPU）。两个老函数（epd_wait_drive 的阻塞版）已无调用点，删除。
  */
-static int epd_wait_drive(uint32_t edge_ms, uint32_t busy_ms)
-{
-    int64_t t0 = esp_timer_get_time();
-    while (gpio_get_level(s_pin_busy) != 0) {
-        int64_t waited_us = esp_timer_get_time() - t0;
-        if (waited_us > (int64_t)edge_ms * 1000) {
-            ESP_LOGW(TAG, "no BUSY falling edge within %lu ms (BUSY=%d), wait release",
-                     (unsigned long)edge_ms, gpio_get_level(s_pin_busy));
-            return epd_wait_busy(busy_ms);
-        }
-        /* 前 10 ms 密集采样，之后交给 RTOS 让出 CPU */
-        if (waited_us < 10000) esp_rom_delay_us(50);
-        else vTaskDelay(pdMS_TO_TICKS(1));
-    }
-    return epd_wait_busy(busy_ms);
-}
 
 /* ---- panel commands ---- */
 
@@ -225,6 +231,32 @@ static void epd_set_window(int width, int ys, int ye)
     uint8_t d[9] = {
         0x00, 0x00,
         (uint8_t)(((width - 1) >> 8) & 0xFF), (uint8_t)((width - 1) & 0xFF),
+        (uint8_t)((ys >> 8) & 0xFF), (uint8_t)(ys & 0xFF),
+        (uint8_t)((ye >> 8) & 0xFF), (uint8_t)(ye & 0xFF),
+        0x01,
+    };
+    epd_cmd(0x83, d, sizeof(d));
+}
+
+/*
+ * 任意矩形窗口（R1.5.4，照搬参考实现 epd_set_visible_window() 的镜像换算）。
+ *
+ * 本驱动的坐标系换算只有一句话：**传送字节 i 对应玻璃列 4i**（行内已做完
+ * row_mirror，所以传送顺序与玻璃列同向递增）。控制器 PTL 地址是 RAM 地址，
+ * 而 RAM 与玻璃是镜像关系 glass = 767 - ram，于是
+ *     玻璃 [x, x+w)  ->  RAM [768-x-w, 767-x]
+ * 这正是参考实现 `x0 = PHYS_W - XOFF - x - w` 在本仓常量下的展开形式
+ * （参考实现 XOFF=32 是它自己整帧补白的偏移，本仓整帧不补白，故为 0）。
+ *
+ * 竖直方向与整帧同一条已验证映射，不做任何换算：玻璃行 g 取 payload 行 551-g。
+ */
+static void epd_set_window_rect(int ram_x0, int ram_x1, int ys, int ye)
+{
+    if (ram_x0 < 0) ram_x0 = 0;
+    if (ram_x1 > EPD_A1_W - 1) ram_x1 = EPD_A1_W - 1;
+    uint8_t d[9] = {
+        (uint8_t)((ram_x0 >> 8) & 0xFF), (uint8_t)(ram_x0 & 0xFF),
+        (uint8_t)((ram_x1 >> 8) & 0xFF), (uint8_t)(ram_x1 & 0xFF),
         (uint8_t)((ys >> 8) & 0xFF), (uint8_t)(ys & 0xFF),
         (uint8_t)((ye >> 8) & 0xFF), (uint8_t)(ye & 0xFF),
         0x01,
@@ -322,24 +354,27 @@ static void row_mirror(uint8_t *dst, const uint8_t *src, int row_bytes, bool fli
 }
 
 /*
- * A1 顺序直写 · 552（★唯一路径，FB-013 真机定案）：
- * 帧 768x552 -> 写入窗口 (0..767, 0..551) -> 单次 0x10 连发 552 行 x 192 B，
- * 栅极号 = 行号（顺序 0..551）。整窗 + 单次 0x10 + 整帧 CS 包络，
- * 1:1 落在 552 条可见栅极上：不裁切、不重采样、无白边。
+ * A1 整帧 · 控制器额定画布 800x600（R1.5.5，按参考项目 panyihang/3.98Inch-ESP32C3-EPD）：
+ *   窗口 (0..799, 0..599) -> 单次 0x10 连发 600 行 x 200 B + 整帧 CS 包络。
+ *   每行 = 8 B 补白（0x55 白）+ 192 B 可见像素；可见像素的行序/行内变换与 R1.2.2
+ *   真机验收路径**逐字节一致**（面板第 j 行 <- payload 第 (551-j) 行 + 整行 180°），
+ *   所以画面不变，只是把控制器的 800x600 RAM 全部写满（原先右侧 32 列、底部 48 行是
+ *   上电随机值，从不写）。
  *
  * 行内固定整行镜像：真机对照确认这块屏只有镜像后才正向（与 A0 同向）。
  * 本档不看任何镜像开关：vrot 见 epd_set_vrot()。
  */
-static int epd_write_frame_a1_seq552(const uint8_t *buf)
+static int epd_write_frame_a1_phys(const uint8_t *buf)
 {
-    static uint8_t row[MAX_ROW_BYTES];
-    const int W = EPD_A1_W, H = EPD_A1_H, RB = EPD_A1_W / 4;   /* 768 / 552 / 192 */
+    static uint8_t img[MAX_ROW_BYTES];          /* 192：可见像素 */
+    static uint8_t row[MAX_PHYS_ROW_BYTES];     /* 200：控制器物理行 */
+    const int H = EPD_A1_H, RB = EPD_A1_W / 4;  /* 552 / 192 */
     uint8_t z = 0x00;
 
     epd_cmd(0x04, &z, 0);                       /* 上电（同参考驱动顺序） */
     if (epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS) != 0) return -1;
 
-    epd_set_window(W, 0, H - 1);                /* 窗口 (0..767, 0..551) */
+    epd_set_window(A1_PHYS_W, 0, A1_PHYS_H - 1);/* 窗口 (0..799, 0..599) */
     epd_cmd(0x10, NULL, 0);                     /* 写 RAM */
 
     gpio_set_level(s_pin_dc, 1);
@@ -348,12 +383,15 @@ static int epd_write_frame_a1_seq552(const uint8_t *buf)
     for (int j = 0; j < H && err == ESP_OK; j++) {
         /* 默认（vrot 关）：缓冲自下而上存储，面板第 j 行取缓冲第 H-1-j 行并整行镜像。
            vrot 开：面板自带的那次 180° 与用户的 180° 相抵 → 直写。 */
-        if (s_vrot) {
-            err = spi_tx(buf + (size_t)j * RB, RB);
-        } else {
-            row_mirror(row, buf + (size_t)(H - 1 - j) * RB, RB, false);
-            err = spi_tx(row, RB);
-        }
+        if (s_vrot) memcpy(img, buf + (size_t)j * RB, RB);
+        else        row_mirror(img, buf + (size_t)(H - 1 - j) * RB, RB, false);
+        a1_phys_row(row, img, 0x55);            /* 补白 = 白 */
+        err = spi_tx(row, sizeof(row));
+    }
+    /* 图像之后的 48 行（552..599）整行补白，凑满 600 行控制器帧 —— 参考实现同样补。 */
+    memset(row, 0x55, sizeof(row));
+    for (int j = H; j < A1_PHYS_H && err == ESP_OK; j++) {
+        err = spi_tx(row, sizeof(row));
     }
     gpio_set_level(s_pin_cs, 1);
     if (err != ESP_OK) {
@@ -379,8 +417,8 @@ static int epd_write_frame_2bpp(const uint8_t *buf)
     if (epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS) != 0) return -1;
 
     if (s_prof->linear) {
-        /* A1 只有 768x552 顺序直写一种路径（R1.2.2）。 */
-        return epd_write_frame_a1_seq552(buf);
+        /* A1 只有「800x600 控制器画布 + 32 px 补白」一种路径（R1.5.5，按参考实现）。 */
+        return epd_write_frame_a1_phys(buf);
     }
 
     for (int j = 0; j < H; j++) {
@@ -411,21 +449,134 @@ static int epd_write_frame_2bpp(const uint8_t *buf)
     return 0;
 }
 
-static int epd_refresh(void)
+/* 一次局部刷的驱动帧数（定义在下面的局部快刷段，这里先声明：
+   波形时长期望要按它算）。 */
+static int s_part_frames;
+
+/* ---------------- R1.5.2：start/poll 两段式刷新 + 波形时长校验 ---------------- */
+
+#define RF_KIND_FULL 0
+#define RF_KIND_PART 1
+
+/* 局部快刷每帧约 8.4 ms（参考配方 18 帧 ≈ 151 ms）。 */
+#define PART_FRAME_MS 8.4f
+
+static epd_refresh_stats_t s_rf_stats;
+static bool     s_rf_active;
+static uint8_t  s_rf_kind;
+static int64_t  s_rf_t0;
+static uint32_t s_rf_timeout_ms;
+static uint32_t s_rf_lo, s_rf_hi, s_rf_expect;
+
+/* 期望区间：局部按 LUT 帧数算，整屏按画像给固定区间（A1 实测 14.7 s）。 */
+static void rf_expect(uint8_t kind)
 {
+    if (kind == RF_KIND_PART) {
+        uint32_t nominal = (uint32_t)(PART_FRAME_MS * (float)s_part_frames);
+        s_rf_lo     = nominal / 2;                 /* 明显偏快 = 波形没真正驱动 */
+        s_rf_hi     = nominal * 3 + 200;           /* 明显偏慢 = LUT 没装上，退回 OTP */
+        s_rf_expect = nominal;
+    } else if (s_prof->linear) {
+        s_rf_lo = 8000;  s_rf_hi = 40000;  s_rf_expect = 14700;   /* A1 实测 */
+    } else {
+        s_rf_lo = 5000;  s_rf_hi = 30000;  s_rf_expect = 15000;   /* A0 */
+    }
+}
+
+static void rf_record(uint32_t ms)
+{
+    const bool in_range = (ms >= s_rf_lo && ms <= s_rf_hi);
+    s_rf_stats.last_ms        = ms;
+    s_rf_stats.last_expect_ms = s_rf_expect;
+    s_rf_stats.last_kind      = s_rf_kind;
+    s_rf_stats.last_in_range  = in_range ? 1 : 0;
+    if (in_range) {
+        if (s_rf_stats.ok_count < 0xFFFF) s_rf_stats.ok_count++;
+        ESP_LOGI(TAG, "refresh %s %lu ms (expect %lu..%lu) ok",
+                 s_rf_kind == RF_KIND_PART ? "partial" : "full",
+                 (unsigned long)ms, (unsigned long)s_rf_lo, (unsigned long)s_rf_hi);
+    } else {
+        if (s_rf_stats.warn_count < 0xFFFF) s_rf_stats.warn_count++;
+        /* ★ 这条必须看得见（生产构建只放 ERROR/WARN）：波形异常是「屏看起来不对」
+           的根因，用户不用连串口就该在日志里留下证据。 */
+        ESP_LOGW(TAG, "refresh %s %lu ms OUT OF WINDOW %lu..%lu (expect ~%lu) — "
+                      "waveform truncated / LUT not applied?",
+                 s_rf_kind == RF_KIND_PART ? "partial" : "full",
+                 (unsigned long)ms, (unsigned long)s_rf_lo, (unsigned long)s_rf_hi,
+                 (unsigned long)s_rf_expect);
+    }
+}
+
+const epd_refresh_stats_t *epd_refresh_stats(void) { return &s_rf_stats; }
+
+/* 只做大屏区间需要的那一小段等待（下降沿 ≤2 s），真正的 15 s 交给 poll。 */
+static int epd_wait_edge(uint32_t edge_ms)
+{
+    int64_t t0 = esp_timer_get_time();
+    while (gpio_get_level(s_pin_busy) != 0) {
+        int64_t waited_us = esp_timer_get_time() - t0;
+        if (waited_us > (int64_t)edge_ms * 1000) {
+            /* 极快的局部刷 / BUSY 常高：不当失败，交给 poll 的 busy 判据兜底。 */
+            ESP_LOGW(TAG, "no BUSY falling edge within %lu ms (BUSY=%d)",
+                     (unsigned long)edge_ms, gpio_get_level(s_pin_busy));
+            return 0;
+        }
+        if (waited_us < 10000) esp_rom_delay_us(50);
+        else vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return 0;
+}
+
+static int epd_refresh_begin_kind(uint8_t kind, uint32_t busy_ms)
+{
+    if (s_rf_active) return -1;                 /* 上一轮还没收尾，别叠着发 0x12 */
+
     uint8_t z = 0x00;
-    /* A1 整屏实测十几秒，给足 180 s；A0 保持 45 s。 */
-    uint32_t busy_ms = s_prof->linear ? BUSY_TIMEOUT_LONG_MS : BUSY_TIMEOUT_REFRESH_MS;
-    int64_t t0 = now_ms();
+    s_rf_kind       = kind;
+    s_rf_timeout_ms = busy_ms;
+    s_rf_t0         = now_ms();
+    rf_expect(kind);
 
     if (epd_cmd(0x12, &z, 1) != ESP_OK) return -1;
-    /* 先等 BUSY 落下（真开始驱动），再等释放 —— 不再猜「假释放 + 固定 14 s」。 */
-    if (epd_wait_drive(2000, busy_ms) != 0) {
-        ESP_LOGE(TAG, "refresh BUSY timeout after %lld ms", (long long)(now_ms() - t0));
-        return -1;
-    }
-    ESP_LOGI(TAG, "refresh done in %lld ms", (long long)(now_ms() - t0));
+    epd_wait_edge(2000);
+    s_rf_active = true;
     return 0;
+}
+
+int epd_refresh_begin(void)
+{
+    /* A1 整屏实测十几秒，给足 180 s；A0 保持 45 s。 */
+    return epd_refresh_begin_kind(RF_KIND_FULL,
+                                  s_prof->linear ? BUSY_TIMEOUT_LONG_MS
+                                                 : BUSY_TIMEOUT_REFRESH_MS);
+}
+
+int epd_refresh_poll(void)
+{
+    if (!s_rf_active) return -1;
+    if (gpio_get_level(s_pin_busy) == 0) {          /* 仍在驱动 */
+        if (now_ms() - s_rf_t0 > (int64_t)s_rf_timeout_ms) {
+            ESP_LOGE(TAG, "refresh BUSY timeout after %lld ms",
+                     (long long)(now_ms() - s_rf_t0));
+            s_rf_active = false;
+            uint8_t z = 0x00;
+            (void)epd_cmd(0x02, &z, 1);             /* 尽力断电，别把面板一直挂着 */
+            return -1;
+        }
+        return 0;
+    }
+    s_rf_active = false;
+    rf_record((uint32_t)(now_ms() - s_rf_t0));
+    return 1;
+}
+
+/* 兼容旧调用点（epd_clear_cycles）：阻塞版，内部自己 poll。 */
+static int epd_refresh(void)
+{
+    if (epd_refresh_begin() != 0) return -1;
+    int r;
+    while ((r = epd_refresh_poll()) == 0) vTaskDelay(pdMS_TO_TICKS(5));
+    return (r == 1) ? 0 : -1;
 }
 
 static int epd_power_off(void)
@@ -468,9 +619,9 @@ void epd_panel_deep_sleep(void)
 
 static uint8_t s_part_lut[PART_LUT_BYTES];
 /* 一次局部刷的驱动帧数（每帧 ≈ 8.4 ms）。参考配方是 18：空闲 18 / 驱黑 6 / 驱白 12。
-   帧数越多驱动越充分（黑更黑、白更白），代价是时间线性增加。 */
+   帧数越多驱动越充分（黑更黑、白更白），代价是时间线性增加。
+   ★ 声明提前到了「波形时长校验」之前（R1.5.2），此处只赋初值。 */
 static int s_part_frames = 18;
-
 /* LUT 里 8 个状态的位序是反的（逆向结论），原样照搬参考实现。 */
 static uint8_t part_encode(uint8_t logical)
 {
@@ -539,22 +690,19 @@ static int epd_part_profile_install(void)
 }
 
 /*
- * 局部黑白快刷的数据写入（R1.4.2-6：彻底复用整帧路径）。
+ * 局部黑白快刷的数据写入（R1.5.5：按参考项目写满 800x600 控制器画布）。
  *
- * 前面几轮一直在驱动里自造「屏幕坐标 → 面板窗口」的换算，每轮错一个轴
- * （左下 / 右上 / 右下 都出现过），说明这条路不可靠。改成：
+ * 几何口径与整帧 `epd_write_frame_a1_phys()` 完全一致，不再另立一套：
+ *   控制器 TRES = 800x600（32 px 补白 + 768x552 可见区），窗口铺满 (0..799, 0..599)
+ *   面板第 j 行 <- payload 第 (H-1-j) 行，整行 180°（row_mirror）
+ *   每行按 200 B 物理行发出，补白区填 0x00（不动位），不参与波形
  *
- *   **窗口永远是整屏 (0..767, 0..551)，行序与整帧一模一样，数据由回调逐行给出。**
+ * 之前几轮在驱动里自造「屏幕坐标 → 面板窗口」换算，每轮错一个轴；
+ * R1.5.5 起统一采用参考项目 panyihang/3.98Inch-ESP32C3-EPD 的坐标系，
+ * 换算只剩一条（整屏镜像 PTL），且窗口坐标不参与行内容计算。
  *
- * 整帧路径（epd_write_frame_a1_seq552，真机长期验证）是：
- *     面板第 j 行 <- payload 第 (551-j) 行，整行再做 180°（row_mirror）
- * 这里照抄，一个字都不改；注意 PSR 换成 0xF9 后窗口坐标完全不参与计算，
- * 所以不存在「窗口镜像猜错」这回事。
- *
- * 代价：动作位图必须覆盖整屏（552 行 × 192 B），但**逐行回调**生成，
- * 驱动只占两行缓冲（384 B），调用方也不需要整屏缓存。
- * 时间基本不变：驱动时长由 LUT 的相位帧数决定（18 帧 × 8.4 ms ≈ 150 ms），
- * 不是由窗口行数决定；多出来的只是整屏 SPI 传输（106 KB @ 8 MHz ≈ 0.11 s）。
+ * 整屏带宽（600 × 200 B = 120 KB @ 8 MHz ≈ 0.13 s）+ LUT 18 帧 × 8.4 ms ≈ 150 ms，
+ * 总时长仍 ~150 ms 量级；多出来的只是补白行的 SPI 传输。
  *
  * 回调约定：y 用 **payload 空间**（0 = 图片最上一行，与页面打包进帧的坐标一致），
  * 每像素 2 bit：00 = 不动   01 = 驱到黑   10 = 驱到白。
@@ -566,12 +714,15 @@ int epd_partial_apply(epd_partial_row_fn fn, void *ctx)
 
     if (epd_part_profile_install() != 0) return -1;
 
-    const int W = EPD_A1_W, H = EPD_A1_H, RB = EPD_A1_W / 4;
-    static uint8_t src[MAX_ROW_BYTES];
-    static uint8_t row[MAX_ROW_BYTES];
+    const int H = EPD_A1_H, RB = EPD_A1_W / 4;      /* 552 / 192 */
+    static uint8_t src[MAX_ROW_BYTES];              /* 回调给出的动作位 */
+    static uint8_t mir[MAX_ROW_BYTES];              /* 行内 180° 之后 */
+    static uint8_t row[MAX_PHYS_ROW_BYTES];         /* 200：控制器物理行 */
 
     for (int pass = 0; pass < 2; pass++) {
-        epd_set_window(W, 0, H - 1);
+        /* R1.5.5：TRES 已是 800x600，窗口必须跟着铺满 800 列，否则数据与 RAM 错位。
+           补白区用 0x00（不动位），不让那 32 列参与波形。 */
+        epd_set_window(A1_PHYS_W, 0, H - 1);
         if (epd_cmd(0x10, NULL, 0) != ESP_OK) return -1;
 
         gpio_set_level(s_pin_dc, 1);
@@ -581,18 +732,84 @@ int epd_partial_apply(epd_partial_row_fn fn, void *ctx)
             /* 与整帧完全相同的变换（含 vrot）：取 payload 的对应行 + 行内 180°。 */
             memset(src, 0, RB);
             fn(s_vrot ? j : (H - 1 - j), src, ctx);
-            if (s_vrot) memcpy(row, src, RB);
-            else        row_mirror(row, src, RB, false);
-            err = spi_tx(row, RB);
+            if (s_vrot) memcpy(mir, src, RB);
+            else        row_mirror(mir, src, RB, false);
+            a1_phys_row(row, mir, 0x00);
+            err = spi_tx(row, sizeof(row));
         }
         gpio_set_level(s_pin_cs, 1);
         if (err != ESP_OK) return -1;
 
         /* 刷新前把窗口再设一次：绝不能让 DRF 扫到别的范围。 */
-        epd_set_window(W, 0, H - 1);
-        uint8_t z = 0x00;
-        if (epd_cmd(0x12, &z, 1) != ESP_OK) return -1;
-        if (epd_wait_drive(1500, 30000) != 0) return -1;
+        epd_set_window(A1_PHYS_W, 0, H - 1);
+        /* R1.5.2：改用 start/poll，波形时长进统计（局部刷越界 = LUT 没装上）。 */
+        if (epd_refresh_begin_kind(RF_KIND_PART, 30000) != 0) return -1;
+        int pr;
+        while ((pr = epd_refresh_poll()) == 0) vTaskDelay(pdMS_TO_TICKS(1));
+        if (pr != 1) return -1;
+    }
+    return 0;
+}
+
+/* ---------------- R1.5.4：PTL 真窗口 ROI 局部刷 ----------------
+ *
+ * 与 epd_partial_apply() 只差「开不开窗」：动作位、LUT、两遍 pass 完全一致。
+ * 开窗后只传送 w/4 字节 × h 行（240x120 -> 7.2 KB，整屏是 106 KB），驱动也只在
+ * 窗内发生：窗外像素不参与波形，番茄钟这类「一角数字」的局刷不再把整块玻璃扫一遍。
+ * 换算照搬参考实现的镜像 PTL（见 epd_set_window_rect 注释），本仓不再自造轴。
+ * 位置正确性只能人眼确认，所以生产默认仍是整屏窗，本函数由 /api/ptest?roi= 触发。
+ */
+int epd_partial_apply_rect(int x, int y, int w, int h, epd_partial_row_fn fn,
+                           void *ctx)
+{
+    if (!s_prof->linear) return -1;                  /* 只有 A1 有这套波形 */
+    if (!fn) return -1;
+    if (s_vrot) return -1;                           /* vrot 档轴向相反，未验证 */
+    const int W = EPD_A1_W, H = EPD_A1_H, RB = W / 4;
+    if (w <= 0 || h <= 0 || (x & 3) || (w & 3)) return -1;
+    if (x < 0 || y < 0 || x + w > W || y + h > H) return -1;
+
+    if (epd_part_profile_install() != 0) return -1;
+
+    /* 玻璃 [x, x+w) -> RAM [PHYS_W-x-w, +w-1]。
+       推导：TRES=800 时镜像基准是 RAM 宽度（glass = 799 - ram），可见区占 RAM 32..799，
+       所以 glass x 对应 ram 799-x，glass x+w-1 对应 ram 800-x-w。
+       （参考实现的 ROI 式子 800-32-x-w 是「无补白」口径，和它自己的整帧不自洽，这里按整帧口径写。） */
+    const int ram_x0  = A1_PHYS_W - x - w;
+    const int ram_x1  = ram_x0 + w - 1;
+    const int tx_j0   = H - y - h;                   /* 传送行范围 */
+    const int tx_j1   = H - 1 - y;
+    /* 物理行里可见像素的起始字节：补白在行首时整体后移 8 字节。 */
+    const int slice   = (A1_PAD_AT_ROW_START ? A1_PAD_BYTES : 0) + x / 4;
+
+    static uint8_t src[MAX_ROW_BYTES];
+    static uint8_t mir[MAX_ROW_BYTES];
+    static uint8_t row[MAX_PHYS_ROW_BYTES];
+
+    for (int pass = 0; pass < 2; pass++) {
+        epd_set_window_rect(ram_x0, ram_x1, tx_j0, tx_j1);
+        if (epd_cmd(0x10, NULL, 0) != ESP_OK) return -1;
+
+        gpio_set_level(s_pin_dc, 1);
+        gpio_set_level(s_pin_cs, 0);
+        esp_err_t err = ESP_OK;
+        for (int j = tx_j0; j <= tx_j1 && err == ESP_OK; j++) {
+            memset(src, 0, RB);
+            fn(H - 1 - j, src, ctx);                   /* payload 行号 */
+            row_mirror(mir, src, RB, false);
+            a1_phys_row(row, mir, 0x00);
+            /* 传送字节 i <-> 玻璃列 4i：切片直接按 x/4 取，不涉及第二条换算。 */
+            err = spi_tx(row + slice, (size_t)(w / 4));
+        }
+        gpio_set_level(s_pin_cs, 1);
+        if (err != ESP_OK) return -1;
+
+        /* 刷新前把窗再设一次：绝不让 0x12 扫到别的范围。 */
+        epd_set_window_rect(ram_x0, ram_x1, tx_j0, tx_j1);
+        if (epd_refresh_begin_kind(RF_KIND_PART, 30000) != 0) return -1;
+        int pr;
+        while ((pr = epd_refresh_poll()) == 0) vTaskDelay(pdMS_TO_TICKS(1));
+        if (pr != 1) return -1;
     }
     return 0;
 }
@@ -670,6 +887,49 @@ int epd_partial_selftest(int invert)
         }
     }
     if (r == 0) r = epd_partial_apply(part_test_row, &ctx);
+
+    epd_power_off();
+    epd_panel_deep_sleep();
+    return r;
+}
+
+/* ---- R1.5.4：ROI 自检（在给定矩形里铺一块纯黑/纯白） ----
+ * 这是唯一能一眼看出「窗口位置对不对」的证据：矩形必须严丝合缝长在 (x,y,w,h)，
+ * 不多一列、不少一行。invert=1 时铺白，用来确认驱白 lane 也在窗内工作。
+ */
+typedef struct {
+    int x, y, w, h, invert;
+} part_rect_ctx_t;
+
+static void part_rect_row(int y, uint8_t *row, void *ctx)
+{
+    part_rect_ctx_t *c = (part_rect_ctx_t *)ctx;
+    if (y < c->y || y >= c->y + c->h) return;
+    const uint8_t act = c->invert ? 2 : 1;             /* 2 = 驱白, 1 = 驱黑 */
+    for (int x = c->x; x < c->x + c->w; x++) {
+        row[x / 4] |= (uint8_t)(act << (6 - 2 * (x & 3)));
+    }
+}
+
+int epd_partial_rect_selftest(int x, int y, int w, int h, int invert)
+{
+    if (s_vrot) {
+        ESP_LOGW(TAG, "rect selftest skipped: vrot on (axial mapping unverified)");
+        return -1;
+    }
+    part_rect_ctx_t ctx = { .x = x, .y = y, .w = w, .h = h, .invert = invert };
+
+    if (epd_panel_init() != 0) return -1;
+    epd_power_off();                                   /* 装 LUT 前先断电，同参考顺序 */
+
+    int r = epd_part_profile_install();
+    if (r == 0) {
+        uint8_t z = 0x00;
+        if (epd_cmd(0x04, &z, 0) != ESP_OK || epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS) != 0) {
+            r = -1;
+        }
+    }
+    if (r == 0) r = epd_partial_apply_rect(x, y, w, h, part_rect_row, &ctx);
 
     epd_power_off();
     epd_panel_deep_sleep();
@@ -761,8 +1021,13 @@ static int epd_cycle(const uint8_t *frame)
 
         epd_set_window(s_out_w, 0, s_out_h - 1);
 
+        /* R1.5.2：整屏刷新也走 start/poll —— 15 s 的死等改成每 5 ms 让一次 CPU，
+           刷屏期间心跳/按键/HTTP 照旧跑，波形时长同时进统计。 */
         t0 = now_ms();
-        if (epd_refresh() != 0) continue;
+        if (epd_refresh_begin() != 0) continue;
+        int pr;
+        while ((pr = epd_refresh_poll()) == 0) vTaskDelay(pdMS_TO_TICKS(5));
+        if (pr != 1) continue;
         ESP_LOGI(TAG, "refresh cycle %lld ms", (long long)(now_ms() - t0));
 
         epd_power_off();

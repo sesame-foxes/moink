@@ -1,7 +1,7 @@
 # AGENT-GUIDE — 给自动化编码 Agent 的操作手册
 
 > 给在 GitHub 上看到本仓库、或在本机接手改动的 AI Agent / 自动化工具。目标：让你在**不破坏设备安全与既有契约**的前提下改代码、跑门禁、交回可验证的结果。
-> 人类贡献者看同一份也有用。当前版本 `R1.5.0`，`api = 2`；六类硬件版本已改为编译期固定。
+> 人类贡献者看同一份也有用。当前版本 `R1.5.1`，`api = 2`；六类硬件版本已改为编译期固定。
 
 ---
 
@@ -13,7 +13,7 @@ ESP32-C3 固件 + 内嵌单文件网页控制页（拍立得 / 便签 / 看板�
 
 | 路径 | 是什么 |
 |---|---|
-| `src/*.c` / `src/*.h` | 固件（ESP-IDF 6.1）；`CMakeLists.txt` 里的 `MOINK_SRCS` 才是编译清单（`pomo*.c` 不在其中，是死代码） |
+| `src/*.c` / `src/*.h` | 固件（ESP-IDF 6.1）；`CMakeLists.txt` 里的 `MOINK_SRCS` 才是编译清单（`pomo*.c` 不在其中，是死代码） |。分层：`main.c` 只做装配 + HTTP 路由；设备动作（刷屏 / 轮播 / 按键 / 回睡）在 `actions.c`；CPU DFS、WiFi 省电等策略在 `power_policy.c`，动作层不得 include httpd 头
 | `page/src/` | 控制页源码（`01-style.css`、`02-body.html`、`10~70-*.js`）；`45-screen.js` 是看板面板，历史上漏跟踪过，克隆后若缺先检查 |
 | `page/build.py` → `page/index.dev.html` + `page/index.html` | 页面构建器与两份产物（前者带注释用于门禁/调试，后者零注释用于内嵌） |
 | `src/index_html.h` | `tools/make_index_header.py` 从 `page/index.html` 生成的 gzip 字节数组 |

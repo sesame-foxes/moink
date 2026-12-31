@@ -491,8 +491,9 @@ int32_t manual_canvas_number_midline(const manual_canvas_t *canvas, int32_t x,
             draw_glyph(canvas, x, baseline, em_h, g, color);
             x += glyph_step(em_h, g) - (em_h >= 40 ? 3 : (em_h >= 24 ? 2 : 1));
         } else if (cp == '-') {
+            /* 与 draw_utf8 同：负号竖直升到数字墨迹视觉中心（PR #20） */
             const int32_t t = em_h / 14;
-            manual_canvas_rect_fill(canvas, x, baseline - em_h / 14, em_h / 3, t, color);
+            manual_canvas_rect_fill(canvas, x, baseline - em_h * 3 / 8, em_h / 3, t, color);
             x += em_h / 2;
         } else {
             x += em_h * 2 / 3;

@@ -1,7 +1,7 @@
 # 墨印 · MoInk — 传输、接口与硬件契约（CONTRACT）
 
 > 本文是**固件 ↔ 控制页 ↔ 外部工具**之间的权威接口定义，也是屏驱动、引脚、电源、存储与设备端渲染的硬约束。
-> 版本：`R1.5.0`（固件与控制页共用 `MOINK_VERSION`；本地打包，GitHub 最新 Release 仍为 `R1.4.4`），帧契约 `api = 2`。
+> 版本：`R1.5.1`（固件与控制页共用 `MOINK_VERSION`；GitHub 最新 Release `R1.5.1`），帧契约 `api = 2`。
 > 改动任一条目，必须同步更新受影响的代码、门禁（`tools/smoke_page.js` / `tools/check_frame.py` / `tools/check_glyphs.py`）与本文档。字段名、路径、状态码、偏移量都是契约，不要"顺手"改名。
 
 ---
@@ -87,12 +87,13 @@ body = 帧头(16 B) + 2bpp 帧载荷(len) + 缩略头(16 B) + 缩略载荷(tlen)
 ## 4. 屏幕：A0 / A1 与刷新
 
 - 两种批次（A0 / A1）物理玻璃与可见区相同：**768×552**，2bpp 四色；帧几何都只接受 768×552（§1）。
+- **R1.5.5 起 A1 驱动改用控制器额定 800×600 画布**（32 px 补白在行首、行 200 B、整帧 600 行），只是写屏层内部几何，**上传帧契约不变**：仍然只收 768×552，仍不接受 800×600 上传。推导与实测见 `docs/方案-驱动移植评估与模块化省电路线.md` §8。
 - 驱动差异（`src/epd_drv.c`）：
 
 | 项 | A0 | A1 |
 |---|---|---|
 | 枚举 `panel` | 0 | 1 |
-| Y 映射 | 隔行半屏：`j < H/2 ? j*2 : 2*(H-j)-1` | 顺序直写 `y = i`（写入窗 `0..767 × 0..551`，TRES 768×600） |
+| Y 映射 | 隔行半屏：`j < H/2 ? j*2 : 2*(H-j)-1` | 顺序直写 `y = i`（TRES **800×600**，写入窗 `0..799 × 0..599`，行 200 B ＝ 8 B 补白 + 192 B 可见；补白映射到玻璃外，见方案文档 §8） |
 | 行内 | 整行镜像 | 整行镜像 |
 | 初始化 | 标准路径（PSR/TRES/PWR_ON） | `0xAA` 解锁 + 级联（`0x65/0x84` 等），BUSY 等待窗口更长 |
 
@@ -248,7 +249,7 @@ GPIO 不再运行时选择：PlatformIO env 通过 `-DMOINK_HW=1..6` 选定 `src
 ### 8.1 `GET /api/info`
 
 ```json
-{"ver":"R1.5.0","fw":"R1.5.0","api":2,
+{"ver":"R1.5.1","fw":"R1.5.1","api":2,
  "panel":"A0","hw":"board_new","has_lock":0,"heap":0,"bat_mv":-1,
  "sleep_s":180,"wake_s":0,"clients":1,"ssid":"MoInk-XXXX","uptime":123,
  "store_slots":8,"store_count":3,"store_cur":0,
@@ -423,7 +424,7 @@ STA 行为：按 `wifi_last` 优先轮询最多 8 个网络，单个等待 12 s�
 
 ## 10. 版本号与升级
 
-- 单一版本号：`src/version.h` 的 `MOINK_VERSION`（当前 `R1.5.0`）；页面的 `<meta name="moink-page-version">` 由 `page/build.py` 从同一文件注入，`tools/make_index_header.py` 固化前断言两者一致。
+- 单一版本号：`src/version.h` 的 `MOINK_VERSION`（当前 `R1.5.1`）；页面的 `<meta name="moink-page-version">` 由 `page/build.py` 从同一文件注入，`tools/make_index_header.py` 固化前断言两者一致。
 - `MOINK_API_VERSION`（当前 2）与版本号解耦，仅当 §1–§3 帧头字段、偏移、几何或载荷契约变化时 +1。
 - 版本语义：`主.次.修订`；发布正式版直接写 `R1.4.3`，同一发布的二次出包可带 `-2` 这类后缀（如当前 `R1.4.3-2`）；本地开发批次也用 `-N` 后缀 —— 注意两者可能同名（`R1.4.3-2` 既是 2026-12-06 开发批名，也是 2026-12-07 发布重打包名，见 CHANGELOG）。
 - **构建与打包（R1.5.0 起六类硬件变体）**：`platformio.ini` 定义 `moink_fly / moink_fpc_old / moink_fpc_new / moink_fpc_dec / moink_board_old / moink_board_new` 六个 env（`build_flags = -DMOINK_HW=1,2,3,6,4,5`）；`python -m platformio run` 编全部，或 `-e <env>` 单编。`python tools/package_bins.py <tag>` 为每版生成 `moink_<tag>_<hw>_app.bin` 与 `_merged.bin` 并同步 `flash_kit/`（只留当前版本 12 个 bin）。刷机脚本先选硬件版本；发布附件为整个 `MoInk-FlashKit-<tag>.zip` + 12 个 bin。升版流程：改 `version.h` → `build.py` → `make_index_header.py` → 编译全部 → `package_bins.py <tag>` →（发布时）打 zip / 上传。

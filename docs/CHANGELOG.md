@@ -1,7 +1,7 @@
 # 墨印 · MoInk — 版本更新记录（CHANGELOG）
 
-> 当前版本：**R1.5.0**（2026-12-28，GitHub Release tag `R1.5.0`）。
-> 上一版：**R1.4.3-2**（2026-12-07）；更早正式版 **R1.4.1**（2026-11-29）。帧契约 `api = 2`；分区表自 R1.4.0 起未变。
+> 当前版本：**R1.5.5**（2026-12-31，GitHub Release tag `R1.5.5`）。
+> 上一版：**R1.5.1**（2026-12-29）；更早正式版 **R1.4.3-2**（2026-12-07）。帧契约 `api = 2`；分区表自 R1.4.0 起未变。
 
 > 维护规则
 > 1. 任何固件或页面改动合入时，在本文档顶部新增条目，格式见下。
@@ -22,6 +22,208 @@
 ```
 
 （R1.2.0 起只有单一版本号；更早的历史条目保留 `fw + page` 双号写法，不再改写）
+
+---
+
+## [R1.5.5] 2026-12-31 —— 正式版：A1 按参考项目改成 800×600 控制器画布（Issue #33 发布 / #31 驱动改动）
+
+> 本版为正式发布：`src/version.h` 的 `MOINK_VERSION` = `R1.5.5`，六个硬件变体出三件套（FlashKit zip + `_merged.bin` + `_app.bin`）。
+> 一并固化的四个未发版批次：R1.5.2（#21 动作层/省电拆模块、#24 恢复出厂保屏型、#26 刷新 start/poll + 波形时长校验）、R1.5.3（#23 INFO 日志实参崩溃修复 + `check_logargs` 门禁）、R1.5.4（#29 PTL 真窗口 ROI）、R1.5.5（#31 A1 800×600 画布）。帧契约 `api` 仍为 2，分区表零变动，可从 R1.5.1 直接 OTA。
+
+### 新增
+- `src/epd_drv.c`：A1 控制器画布改为参考项目 `panyihang/3.98Inch-ESP32C3-EPD` 的 800×600 口径，新增 `A1_PHYS_W/H`、`A1_VIS_XOFF`、`A1_PAD_BYTES`、`MAX_PHYS_ROW_BYTES`、`A1_PAD_AT_ROW_START` 与 `a1_phys_row()`。
+- `src/epd_drv.c`：`epd_refresh_stats()` / `epd_refresh_begin()` / `epd_refresh_poll()`，`/api/info` 出 `rf_ms / rf_expect / rf_kind / rf_warn`。
+- `src/epd_drv.c`：`epd_partial_apply_rect()` + `epd_partial_rect_selftest()`，调试入口 `GET /api/ptest?roi=x,y,w,h`。
+- `tools/check_logargs.py`：ESP_LOGx 格式串与实参个数静态校验门禁。
+
+### 修改
+- `src/epd_drv.c`：A1 几何常量改为控制器额定 `A1_PHYS_W 800` / `A1_PHYS_H 600` / `A1_VIS_XOFF 32` / `A1_PAD_BYTES 8` / `MAX_PHYS_ROW_BYTES 200`；新增 `a1_phys_row()` 把 192 B 可见像素拼进 200 B 物理行（补白在行首，与参考实现 `memcpy(out + 8, strip, 192)` 一致，`A1_PAD_AT_ROW_START` 可一行翻转）。
+- `src/epd_drv.c`：`prepare_geom()` 的 A1 分支输出 800×600，`epd_panel_init_a1()` 的 TRES 与窗口随之变成 `(0..799, 0..599)`。
+- `src/epd_drv.c`：`epd_write_frame_a1_seq552()` → `epd_write_frame_a1_phys()`，整帧改为单次 `0x10` 连发 **600 行 × 200 B**（可见 552 行 + 补白 48 行）；可见像素的行序与行内 180° 与 R1.2.2 逐字节一致。
+- `src/epd_drv.c`：生产局刷 `epd_partial_apply()` 窗口改 800 宽、每行 200 B，补白填 `0x00`（动作位「不动」，不参与波形）；`epd_partial_apply_rect()` 窗口改用 `800 - x - w` 口径、行切片 `8 + x/4`。
+- `tools/smoke_page.js`：R1.4.2 断言跟到新窗口/新镜像调用，R1.5.4 断言跟到新 ROI 式子，新增「R1.5.5 A1 控制器画布 800×600 + 32 px 补白 + 600 行整帧」断言（含「旧 `epd_write_frame_a1_seq552` 必须删净」反例）。
+- `docs/方案-驱动移植评估与模块化省电路线.md`：新增 §8，记录为什么推翻 §7.1（镜像基准随 RAM 宽度变）、落地内容、与参考的两处有意差异。
+
+### 影响范围与注意事项
+- 只影响 A1 屏（`panel=1`）；A0 的隔行映射、`lower_y_base=-1`、`vrot` 语义、刷新 start/poll 与时长窗口、恢复出厂、省电策略均未改动。
+- 整帧 SPI 带宽 106 KB → 120 KB（@8 MHz 约 0.13 s），刷新总时长仍由 LUT 相位帧数决定，`/api/info` 的 `rf_ms` 窗口不变。
+- 若真机出现整体右移 32 px：把 `A1_PAD_AT_ROW_START` 改成 0（补白落行尾），窗口与行字节不用改。
+
+## [R1.5.4] 2026-12-31 —— 局部快刷支持 PTL 真窗口 ROI；澄清 A1 整帧几何与参考实现等价（Issue #29，未打 Release）
+
+> 未单独发版：`src/version.h` 仍是 R1.5.1。
+
+### 新增
+
+- `src/epd_drv.c`：`epd_partial_apply_rect(x, y, w, h, fn, ctx)` —— 与 `epd_partial_apply()`
+  同一套动作位 / 2048 B LUT / 两遍 pass，区别只有「0x83 开的是目标矩形」+「每行只发 `w/4` 字节」。
+  窗口换算照搬参考实现 `epd_set_visible_window()` 的镜像 PTL：
+  `玻璃 [x, x+w) -> RAM [768-x-w, 767-x]`，竖直方向沿用整帧已验证映射（玻璃行 g = payload 行 551-g）。
+  240×120 的窗数据量 7.2 KB（整屏 106 KB），SPI 时间约 0.11 s -> 0.01 s，驱动也只发生在窗内。
+- `src/epd_drv.c`：`epd_partial_rect_selftest(x,y,w,h,invert)` —— 在矩形里铺纯黑（invert 铺纯白），
+  这是唯一能**一眼**判断窗口位置是否严丝合缝的证据。
+- `src/frame.c/h`：`frame_partial_roi_selftest()`，与刷屏/清残影共用帧锁 + `power_busy`。
+- `src/main.c`：`GET /api/ptest?roi=x,y,w,h`（x/w 必须 4 的倍数、不得越界，非法参数退回整屏窗并回显）。
+
+### 修改
+
+- `src/main.c`：`/api/ptest` 回显区分 `OK ROI x,y,wxh f=N` 与 `OK PARTIAL rot=R f=N`。
+
+### 重要结论（不是改动，是查证结果）
+
+- **A1 整帧不需要改成 800×600 补白帧。** 参考实现里 `EPD_PHYS_X_OFFSET=32` 的补白是**传送序列**
+  上的偏移；在本仓已验证的映射下（传送字节 i ↔ 玻璃列 4i，RAM 与玻璃镜像）它落在 RAM 768..799，
+  也就是**玻璃之外的 32 列**。本仓 768 宽窗口无补白的整帧与它画出来的是同一张图；
+  强行改成「先补 32 px 再发」反而会让可见图像整体平移 32 px。参考实现的 ROI 公式
+  `x0 = PHYS_W - XOFF - x - w` 在 x=0,w=768 时正好等于 0，也印证了这一点。
+- 因此本轮**不动** `epd_write_frame_a1_seq552()`、不动 TRES/整屏窗、不动 A0 与 `vrot`：
+  生产路径与 R1.5.2 逐字节一致，零回归风险；ROI 只作为可选能力由 `/api/ptest?roi=` 触发。
+
+### 影响范围与注意事项
+
+- 生产路径（传图、轮播、清残影、番茄钟局刷、恢复出厂）代码与行为均未改变。
+- ROI 的**位置正确性只能人眼确认**：调 `/api/ptest?roi=24,24,240,120` 应看到一块 (24,24) 起、
+  240×120 的纯黑矩形，再调一次变纯白；矩形错位/变形说明窗口轴向不对，此时不要把它接进业务链路。
+- ROI 只在 A1 画像、`vrot` 关闭时可用；A0 与 `vrot` 档返回 -1。
+- **真机验证状态（R1.5.4 提交时）**：设备已进深睡、USB CDC 下线（`VID_303A` 不在系统里），
+  本轮只做了门禁 + 六套 env 构建，**未刷机**。因默认路径一行未改，风险面只在 `/api/ptest?roi=`；
+  设备唤醒后按 PR #30 的清单补验（整帧应与之前完全一致；`?roi=24,24,240,120` 应出现严丝合缝的黑矩形）。
+
+### 涉及文件
+
+`src/epd_drv.c`、`src/epd_drv.h`、`src/frame.c`、`src/frame.h`、`src/main.c`、
+`docs/方案-驱动移植评估与模块化省电路线.md`
+
+---
+
+## [R1.5.3] 2026-12-31 —— 修 `settings` 配置回显少传实参（INFO 日志一开就 Load access fault，Issue #23，未打 Release）
+
+> 未单独发版：`src/version.h` 仍是 R1.5.1。
+
+### 修复
+
+- `src/settings.c`：`remote mode=%u url='%s' slot=%d` 这条回显只传了 2 个实参
+  （`%u` 吃掉了 `remote_url` 指针，`%s` 吃掉了 `remote_slot` 的整数值；`remote_slot == 0xFF`
+  时正好是 `-1` → `vfprintf` 解引用 `0xffffffff`）。补上 `s_cfg.remote_mode`。
+  `CONFIG_LOG_MAXIMUM_LEVEL=1` 时这条整条被裁掉，编译器不会报，所以这颗雷一直埋着；
+  把日志放开到 INFO 就是**每次上电**必崩（`MCAUSE 0x5` / `MTVAL 0xffffffff` / `RA` 落在 `vfprintf`）。
+
+### 新增
+
+- `tools/check_logargs.py`：扫 `src/**/*.c` 的全部 `ESP_LOGx` 调用，数格式串转换符与实参个数，
+  不一致即失败（修前全仓仅报 `src/settings.c:188`，修后 PASS）。这是「INFO 日志可用」的最小门禁——
+  这类错误在日志被编译裁掉时完全不可见，只能靠源码层校验兜住。
+
+### 影响范围与注意事项
+
+- 只改一条日志的实参，不改任何行为/帧契约/分区；出厂构建（ERROR 级）二进制仅因格式串变化而不同。
+- 修后 `CONFIG_LOG_DEFAULT_LEVEL=3` 的真机构建可正常启动，排障时必须的 INFO 日志（驱动刷新时长、
+  WiFi/网络、设置回显）全部可见，方案文档 §3.6 想要的路子重新可用。
+
+### 涉及文件
+
+`src/settings.c`、`tools/check_logargs.py`、`docs/方案-驱动移植评估与模块化省电路线.md`
+
+---
+
+## [R1.5.2] 2026-12-31 —— 刷屏改 start/poll 两段式 + 波形时长校验（Issue #26，未打 Release）
+
+> 未单独发版：`src/version.h` 仍是 R1.5.1。
+
+### 修改
+
+- `src/epd_drv.c`：整屏刷新的「等 BUSY」由 10 ms 轮询死等拆成两段——
+  `epd_refresh_begin()`（下发 `0x12` + 等下降沿 ≤2 s，判据沿用 R1.4.2 的
+  「先等下降沿再等释放」）+ `epd_refresh_poll()`（`0` 仍在驱动 / `1` 完成 / `-1` 超时）。
+  `epd_cycle()` 与 `epd_partial_apply()` 两条路径都改用它，调用方每轮 `vTaskDelay`
+  让出 CPU，刷屏那 15 s 不再独占一个 while 循环。计时起点仍是 `0x12` 下发时刻，
+  语义与 R1.4.2 完全一致。超时路径补 `0x02` 断电，避免面板挂在通电态。
+- 删除无调用点的 `epd_wait_drive()`（判据已并入 `epd_wait_edge()` + poll）。
+
+### 新增
+
+- 波形时长校验（告警模式，先收数据）：局部快刷期望值按 LUT 帧数算
+  （18 帧 ≈ 151 ms，区间 `[nominal/2, nominal*3+200]`）——LUT 没装上时控制器会退回
+  OTP 整波形，时长从 ~150 ms 跳到秒级；整屏 A1 `8000..40000 ms`（真机实测 14.7 s）、
+  A0 `5000..30000 ms`。越界只 `LOGW` 不判失败，计数进 `epd_refresh_stats()`。
+- `/api/info` 增 `rf_ms` / `rf_expect` / `rf_kind` / `rf_warn` 四个字段（缓冲 800 → 896 B）。
+
+### 影响范围与注意事项
+
+- 帧契约 `api = 2`、分区表、页面均未改动；A0 整帧路径零改动。
+- **不动几何**：整屏仍是 TRES 768×600 + 窗口 (0..767, 0..551) + 单次 `0x10` 连发 552 行。
+  800×600 画像与 PTL 真窗口 ROI 需要「看屏」验收，另开 Issue（判定见方案文档 §3.8）。
+
+### 涉及文件
+
+`src/epd_drv.c`、`src/epd_drv.h`、`src/main.c`、`docs/方案-驱动移植评估与模块化省电路线.md`
+
+---
+
+## [R1.5.1-2] 2026-12-31 —— 恢复出厂不再把屏型打回 A0（Issue #24，未打 Release）
+
+> 未单独发版：`src/version.h` 仍是 R1.5.1。
+
+### 修复
+- 长按 20 s 恢复出厂后 `panel` 被打回 `DEFAULTS.panel`（A0），A1 屏设备随即花屏，`/api/ptest` 局刷自检返回 `-1`（局部快刷只对 A1 开放）。真机实测（board_new + A1 屏）：复位前 `panel profile: A1 ... linear write` / `partial selftest -> 0`；复位后 `panel profile: A0 ... interleaved write` / `partial selftest -> -1`。
+- `settings_factory_reset()` 改为保留「描述硬件」的两项：`panel`（屏型 A0/A1）与 `vrot`（装配方向），并立刻写回 NVS；其余键仍全部擦除回默认。与 `settings_reset_for_upgrade()` 里既有的同一条原则一致。
+
+### 影响范围与注意事项
+- 「恢复出厂」语义收窄：屏型、翻转不再清空。全新设备（NVS 无 `panel` 键）行为不变，仍是 `DEFAULTS.panel = A0` + 首次引导里选屏型。
+- 已经恢复出厂过、当前处于 A0 的 A1 设备本版**不会自动纠正**，需在页面「设备设置 → 屏幕」改回 A1 一次。
+- 帧契约 `api = 2`、分区表、页面均未改动。
+
+### 涉及文件
+- 固件：`src/settings.c`
+- 文档：`docs/CHANGELOG.md`
+
+---
+
+## [R1.5.1-1] 2026-12-30 —— 动作层模块化 + PM 省电（Issue #21 阶段一，未打 Release）
+
+> 未单独发版：`src/version.h` 仍是 R1.5.1，发版时再统一升号、重跑页面流水线与打包。
+
+### 新增
+- `src/actions.c` / `src/actions.h`：设备动作层。把 `frame_task`、`display_task`、`carousel_show/next`、`button_task`、`idle_monitor_task`、唤醒来源记录与 UI 事件队列从 `main.c` 搬出，对外只暴露 `actions_set_wake()` / `actions_wake*()` / `actions_queue_init()` / `actions_post_next()` / `actions_post_show()` / `actions_start_*_task()`。`actions.c` 不 include 任何 httpd 头：HTTP 层只能投事件，不能直接刷屏。
+- `src/power_policy.c` / `.h`：省电策略层。`esp_pm_configure()` 下发 CPU DFS（80/160 MHz）、`esp_wifi_set_ps(WIFI_PS_MIN_MODEM)` 显式设 WiFi 省电；编译期未开 `CONFIG_PM_ENABLE` 时降级为空操作。
+- `docs/方案-驱动移植评估与模块化省电路线.md`：三家同屏驱动的对比与选定（moink / MoInk_CH591D / panyihang/3.98Inch-ESP32C3-EPD）、模块化路线、省电审计与真机验证清单。
+
+### 修改
+- `src/main.c`：1750 → 1451 行，只剩装配 + HTTP 路由；唤醒来源统一走 `actions_wake()`，队列改 `actions_post_*()`。
+- `src/CMakeLists.txt`：`MOINK_SRCS` 增加 `actions.c` `power_policy.c`。
+- `sdkconfig.moink` + `sdkconfig.defaults`：同步打开 `CONFIG_PM_ENABLE=y`（两份必须一起改）；自动 light sleep 仍关闭（`power_policy.c` 的 `MOINK_PM_LIGHT_SLEEP=0`），等真机验证后再开。
+- `tools/smoke_page.js`：固件侧断言改为查「装配 + 动作 + 省电」三文件合并视图，断言条件未放松。
+- `src/power_policy.c`：`[pm]` / `[wifi]` 状态改用 `ESP_LOGE` 输出。本工程默认日志级别是 ERROR
+  （`CONFIG_LOG_DEFAULT_LEVEL=1`），`[hw]` / `[heap]` / `[pwr]` 这批开机诊断线都走 E，
+  省电状态必须同样可见，否则插上 USB 串口看不出 PM 到底开没开。
+
+### 影响范围与注意事项
+- 行为按 R1.5.1 等价搬迁：按键单击/双击/20 s 长按、定时唤醒自动切图与 `power_auto_work_done()` 时序、老排线电池供电禁睡、任务启动顺序均未改。
+- 帧契约 `api = 2`、分区表、页面均未改动。
+- 首轮真机实测（2026-12-31，board_new + COM29）已通过：PM/DFS 与 WiFi PS 生效、连续 3 次复位一致、
+  312 s 长稳堆不漂移，与 main 基线 A/B 差在 ±2 KB 噪声内；详见方案文档 §3.6。仍待覆盖（需 HTTP/按键）：
+  局刷画面、20 s 长按、空闲回睡与定时唤醒（本机 `sleep_s=0` 不回睡）。
+- 新增功耗相关行为需真机复测：`/api/info` 的 `heap` 量级、20 s 长按计时、老排线 200 ms USB 轮询、定时唤醒回睡。清单见新方案文档 §3.5。
+- 未做：屏幕驱动几何标准化的实际改动（800×600 + x=32 + PTL ROI），需真机在场，另开 Issue。
+
+### 涉及文件
+- 固件：`src/actions.c`、`src/actions.h`、`src/power_policy.c`、`src/power_policy.h`、`src/main.c`、`src/CMakeLists.txt`、`sdkconfig.moink`、`sdkconfig.defaults`
+- 工具 / 文档：`tools/smoke_page.js`、`docs/CHANGELOG.md`、`docs/方案-驱动移植评估与模块化省电路线.md`
+
+---
+
+## [R1.5.1] 2026-12-29 —— 合并 PR #20（负号位置）
+
+### 合并 PR
+- PR #20（@sesame-foxes）：温度负号位置过低（`draw_utf8()` 里 `'-'` 画在 `baseline_y - h/14`，大字号下贴着数字底部像下划线）。改为 `baseline_y - h*3/8`，细横中心距基线约 0.33h，贴近数字墨迹中心（按字库轮廓实测约 0.31h，原值仅 0.07h）；天气 A 海报 / B 数据卡 / C 三日的零下温度与 `"--"` 占位一并生效。
+- 同步补齐：`manual_canvas_number_midline()` 用同一偏移（原先仍是 `em_h/14`）；`tools/preview_templates.py` 主机预览同源改 `em_h * 3 // 8`；`tools/smoke_page.js` 增加 PR #20 断言。
+
+### 涉及文件
+- 固件：`src/manual_canvas.c`、`src/version.h`、`src/index_html.h`
+- 工具 / 文档：`tools/preview_templates.py`、`tools/smoke_page.js`、`docs/CHANGELOG.md`、`README.md`、`docs/`
+
+### 影响范围与注意事项
+- 仅竖直位置调整，字宽 / 步进 / 排版坐标不变；分区表与 `api = 2` 不变。R1.5.0 已发布镜像不含本修复，R1.5.1 起包含。
 
 ---
 

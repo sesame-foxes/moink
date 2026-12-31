@@ -24,7 +24,14 @@ const sdkconfig = fs.readFileSync(path.join(__dirname, "..", "sdkconfig.moink"),
 /* sdkconfig.moink 是构建产物（DO NOT EDIT），改配置要改 sdkconfig.defaults；
    这里对「意图值」断言默认值文件，构建后 moink 会跟着变。 */
 const sdkDefaults = fs.readFileSync(path.join(__dirname, "..", "sdkconfig.defaults"), "utf8");
-const mainC = fs.readFileSync(path.join(__dirname, "..", "src", "main.c"), "utf8");
+/* Issue #21 阶段一：按键 / 轮播 / 空闲回睡这些「固件动作」已从 main.c 搬到
+   actions.c，CPU 与 WiFi 省电策略搬到 power_policy.c。断言检查的是**行为是否还在**，
+   不是「代码在哪一行」，因此这里把三个装配/动作文件拼成一份固件视图再断言；
+   原子文件仍可用 mainC_ / actionsC 单独取用（需要判断归属时用）。 */
+const mainCOnly = fs.readFileSync(path.join(__dirname, "..", "src", "main.c"), "utf8");
+const actionsC = fs.readFileSync(path.join(__dirname, "..", "src", "actions.c"), "utf8");
+const powerPolicyC = fs.readFileSync(path.join(__dirname, "..", "src", "power_policy.c"), "utf8");
+const mainC = mainCOnly + "\n" + actionsC + "\n" + powerPolicyC;
 const powerC = fs.readFileSync(path.join(__dirname, "..", "src", "power.c"), "utf8");
 const powerH = fs.readFileSync(path.join(__dirname, "..", "src", "power.h"), "utf8");
 const statusLedC = fs.readFileSync(path.join(__dirname, "..", "src", "status_led.c"), "utf8");
@@ -182,7 +189,9 @@ ok("R1.4.2 屏幕设置：上下颠倒搬进固件（页面不再转 180°）+ �
    && mainC.indexOf("epd_set_vrot(settings_get()->vrot != 0);") >= 0
    && epdDrvC.indexOf("void epd_set_vrot(bool on)") >= 0
    /* 整帧与局部刷都必须走同一条 vrot 分支，否则会出现「照片颠倒了、局部没颠倒」 */
-   && /if \(s_vrot\) \{\s*err = spi_tx\(buf \+ \(size_t\)j \* RB, RB\);/.test(epdDrvC)
+   /* R1.5.5：A1 整帧改成 200 B 物理行，vrot 直写落在拼补白之前的那一步 */
+   && epdDrvC.indexOf("if (s_vrot) memcpy(img, buf + (size_t)j * RB, RB);") >= 0
+   && epdDrvC.indexOf("if (s_vrot) memcpy(mir, src, RB);") >= 0
    && epdDrvC.indexOf("fn(s_vrot ? j : (H - 1 - j), src, ctx);") >= 0
    /* 反例：hflip 这个死开关不许在任何地方复活 */
    && settingsH.indexOf("hflip") < 0
@@ -496,8 +505,8 @@ ok("Issue #15 软重启按上电处理：RTC 标记防止误判定时唤醒（�
    && (powerC.split("s_soft_restart_magic = SOFT_RESTART_MAGIC").length - 1) >= 2
    && powerH.indexOf("bool power_take_soft_restart(void);") >= 0
    && mainC.indexOf("if (power_take_soft_restart())") >= 0
-   && mainC.indexOf("s_wake_src  = WAKE_SRC_POWER_ON;") >= 0
-   && mainC.indexOf("power_set_auto_wake(s_wake_src == WAKE_SRC_TIMER && settings_get()->sleep_s != 0)") >= 0);
+   && mainC.indexOf("actions_set_wake(0);") >= 0
+   && mainC.indexOf("power_set_auto_wake(wake == ACT_WAKE_TIMER && settings_get()->sleep_s != 0)") >= 0);
 ok("R1.5.0 固件：硬件变体标记压入镜像（单槽无 OTA，仅保留日志标记）",
    mainC.indexOf('ESP_LOGE(TAG, "[hw] %s", MOINK_HW_MARKER)') >= 0
    && boardH.indexOf("MOINK_HW_MARKER") >= 0);
@@ -714,9 +723,9 @@ ok("R1.3.2 固件侧：旧「唤醒即切图 / pending 未清」逻辑已移除"
    && mainC.indexOf("waiting") < 0
    && mainC.indexOf("btn: single click (wake only)") >= 0);
 ok("R1.3.2 固件侧：按键任务早于 store_init、display_task 最后启动",
-   mainC.indexOf("xTaskCreate(button_task") >= 0
-   && mainC.indexOf("xTaskCreate(button_task") < mainC.indexOf("store_init();")
-   && mainC.indexOf("xTaskCreate(display_task") > mainC.indexOf("start_server()"));
+   mainC.indexOf("actions_start_button_task();") >= 0
+   && mainC.indexOf("actions_start_button_task();") < mainC.indexOf("store_init();")
+   && mainC.indexOf("actions_start_display_task();") > mainC.indexOf("start_server()"));
 ok("R1.3.0 页面：图库卡片 + 大图预览层元素",
    page.indexOf('id="galGrid"') >= 0 && page.indexOf('id="carouselClear"') >= 0
    && page.indexOf('id="prevOverlay"') >= 0 && page.indexOf('id="prevCanvas"') >= 0
@@ -741,9 +750,9 @@ ok("R1.3.2 契约：已记录按键动作与刷屏解耦",
    && contract.indexOf("长按") >= 0 && contract.indexOf("20 s") >= 0
    && contract.indexOf("UI 队列") >= 0);
 ok("R1.3.2 固件侧：唤醒来源识别（button / timer / power_on / other）",
-   mainC.indexOf("WAKE_SRC_BUTTON") >= 0 && mainC.indexOf("WAKE_SRC_TIMER") >= 0
-   && mainC.indexOf("WAKE_SRC_POWER_ON") >= 0
-   && mainC.indexOf("wake_src_from_bits") >= 0
+   mainC.indexOf("ACT_WAKE_BUTTON") >= 0 && mainC.indexOf("ACT_WAKE_TIMER") >= 0
+   && mainC.indexOf("ACT_WAKE_POWER_ON") >= 0
+   && mainC.indexOf("wake_from_bits") >= 0
    && mainC.indexOf("wake_reason") >= 0
    && mainC.indexOf("wake_bits") >= 0);
 ok("R1.3.2 固件侧：唤醒补双击窗口收紧到 1.5 s",
@@ -787,7 +796,7 @@ ok("R1.3.3/R1.5.0 固件侧：关机 = 拉低自锁脚 GPIO2（有自锁硬件�
    && mainC.indexOf("power_self_lock_off();") >= 0);
 ok("R1.3.3 固件侧：定时唤醒自动切图（默认开）",
    settingsC.indexOf(".wake_show   = 1") >= 0
-   && mainC.indexOf("s_wake_src == WAKE_SRC_TIMER && settings_get()->wake_show") >= 0
+   && mainC.indexOf("wake == ACT_WAKE_TIMER && settings_get()->wake_show") >= 0
    && mainC.indexOf("timer wake: auto carousel next") >= 0);
 ok("R1.3.3 页面：电源管理（超时动作 + 唤醒后切图 + 自锁提示）",
    page.indexOf("超时动作") >= 0 && page.indexOf('id="actionSel"') >= 0
@@ -1351,10 +1360,13 @@ ok("构图旋转：照片不被 img{max-width:100%} 夹扁，且与取景框同�
 // R1.4.2：驱动提速 / 局部黑白快刷（R1.4.3 起 HEIC 与蓝灯已并入，单槽分区承载）
 // =====================================================================
 ok("R1.4.2 驱动：BUSY 改等下降沿（删掉固定 14 s 猜时间）+ SPI 4 MHz",
-   epdDrvC.indexOf("static int epd_wait_drive(") >= 0
+   /* R1.5.2（Issue #26）：判据不变，只是把「等下降沿 + 等释放」拆成
+      epd_wait_edge + epd_refresh_poll（长等待交给调用方），断言跟着查新函数。 */
+   epdDrvC.indexOf("epd_wait_edge(2000)") >= 0
    && epdDrvC.indexOf("no BUSY falling edge") >= 0
    && epdDrvC.indexOf("14000") < 0
-   && epdDrvC.indexOf("epd_wait_drive(2000, busy_ms)") >= 0
+   && epdDrvC.indexOf("int epd_refresh_begin(") >= 0
+   && epdDrvC.indexOf("int epd_refresh_poll(") >= 0
    /* 2026-12-04 真机：8 MHz 长事务采样失步会写花且可能卡 BUSY，退回 4 MHz。
       整帧 106 KB 在 4 MHz 只有 0.21 s，相对 10~40 s 的波形无意义。 */
    && epdDrvC.indexOf("#define SPI_HZ        4000000") >= 0);
@@ -1363,12 +1375,12 @@ ok("R1.4.2 局部快刷：自定义 LUT + 整行带宽 + 2bit 动作位 + ptest 
    epdDrvC.indexOf("part_lut_build_bw") >= 0
    && epdDrvC.indexOf("epd_cmd(0x20, s_part_lut, sizeof(s_part_lut))") >= 0
    && epdDrvC.indexOf("int epd_partial_apply(epd_partial_row_fn fn, void *ctx)") >= 0
-   /* 窗口固定整屏 + 行序与整帧相同（面板行 <- payload 行 + 整行 180°） */
-   && epdDrvC.indexOf("epd_set_window(W, 0, H - 1);") >= 0
+   /* R1.5.5：窗口跟着 800 宽的控制器画布走 + 行序与整帧相同（面板行 <- payload 行 + 整行 180°） */
+   && epdDrvC.indexOf("epd_set_window(A1_PHYS_W, 0, H - 1);") >= 0
    && epdDrvC.indexOf("fn(s_vrot ? j : (H - 1 - j), src, ctx);") >= 0
-   && epdDrvC.indexOf("row_mirror(row, src, RB, false);") >= 0
-   /* 反例：不许再出现任何自造的窗口换算（前几轮翻错就是它） */
-   && epdDrvC.indexOf("epd_set_window_rect") < 0
+   && epdDrvC.indexOf("row_mirror(mir, src, RB, false);") >= 0
+   /* 反例：整屏窗那条生产路径不许再出现任何自造换算（前几轮翻错就是它）；
+      ROI 的换算式只能出现在 epd_partial_apply_rect() 里（见下方 R1.5.4 断言）。 */
    && epdDrvC.indexOf("epd_partial_band") < 0
    && epdDrvC.indexOf("epd_partial_set_frames") >= 0
    && epdDrvH.indexOf("int epd_partial_apply(epd_partial_row_fn fn, void *ctx)") >= 0
@@ -1387,11 +1399,51 @@ ok("R1.4.3 HEIC 解码器 + 唤醒键蓝灯已并入（蓝灯走 status_led 模�
    && mainC.indexOf("status_led_key_tick") >= 0
    && mainC.indexOf("status_led_init") >= 0);
 
+/* R1.5.4（Issue #29）：局部快刷的 PTL 真窗口 ROI。
+   换算照搬参考实现（玻璃 [x,x+w) -> RAM [768-x-w, 767-x]，等价于它的 800-32-x-w），
+   每行只发窗内 w/4 字节；且它只能是可选能力 —— 生产路径（epd_partial_apply /
+   番茄钟局刷）必须还留在整屏窗上，否则就是「悄悄改了已验证路径」。 */
+const pomoC = fs.readFileSync(path.join(__dirname, "..", "src", "pomo.c"), "utf8");
+ok("R1.5.4/R1.5.5 ROI 真窗口：镜像 PTL 换算 + 只发窗内带宽 + 生产路径仍是整屏窗",
+   epdDrvC.indexOf("const int ram_x0  = A1_PHYS_W - x - w;") >= 0
+   && epdDrvC.indexOf("epd_set_window_rect(ram_x0, ram_x1, tx_j0, tx_j1);") >= 0
+   && epdDrvC.indexOf("spi_tx(row + slice, (size_t)(w / 4))") >= 0
+   && epdDrvC.indexOf("int epd_partial_apply_rect(int x, int y, int w, int h, epd_partial_row_fn fn,") >= 0
+   && epdDrvC.indexOf("int epd_partial_rect_selftest(") >= 0
+   && epdDrvH.indexOf("int epd_partial_apply_rect(") >= 0
+   && mainCOnly.indexOf('kv_get(q + 1, "roi", v, sizeof(v))') >= 0
+   && mainCOnly.indexOf("frame_partial_roi_selftest") >= 0
+   /* 反例：ROI 不许出现在生产调用链上 */
+   && pomoC.indexOf("epd_partial_apply_rect") < 0
+   && frameC.indexOf("epd_partial_apply_rect") < 0
+   && frameC.indexOf("frame_partial_roi_selftest") >= 0);
+
+/* R1.5.5（Issue #31）：A1 按参考项目写满控制器 800x600 画布 + 32 px 补白。
+   四条硬约束：画布尺寸 / 补白字节 / 600 行 / 整帧窗口。 */
+ok("R1.5.5 A1 控制器画布 800x600 + 32 px 补白 + 600 行整帧",
+   epdDrvC.indexOf("#define A1_PHYS_W      800") >= 0
+   && epdDrvC.indexOf("#define A1_PHYS_H      600") >= 0
+   && epdDrvC.indexOf("#define A1_VIS_XOFF    32") >= 0
+   && epdDrvC.indexOf("a1_phys_row(row, img, 0x55)") >= 0        /* 整帧：补白 = 白 */
+   && epdDrvC.indexOf("a1_phys_row(row, mir, 0x00)") >= 0        /* 局刷：补白 = 不动位 */
+   && epdDrvC.indexOf("epd_set_window(A1_PHYS_W, 0, A1_PHYS_H - 1)") >= 0
+   && epdDrvC.indexOf("for (int j = H; j < A1_PHYS_H && err == ESP_OK; j++)") >= 0
+   && epdDrvC.indexOf("s_out_w = A1_PHYS_W;") >= 0
+   && epdDrvC.indexOf("epd_write_frame_a1_phys") >= 0
+   && epdDrvC.indexOf("epd_write_frame_a1_seq552") < 0);         /* 旧折中路径必须删净 */
+
 /* 2026-12-06：第三种模式叫「看板」，不是「自动刷新」；看板离开网络没内容，
    所以画布上要有配网提示条，设置（间隔/城市）都收在看板面板里。 */
 const uiC = fs.readFileSync(path.join(__dirname, "..", "src", "ui.c"), "utf8");
 const canvasC = fs.readFileSync(path.join(__dirname, "..", "src", "manual_canvas.c"), "utf8");
 const previewPy = fs.readFileSync(path.join(__dirname, "..", "tools", "preview_templates.py"), "utf8");
+ok("PR #20 负号位置：对准数字墨迹视觉中心（draw_utf8 / number_midline / 预览同源）",
+   canvasC.indexOf("baseline_y - h * 3 / 8") >= 0
+   && canvasC.indexOf("baseline - em_h * 3 / 8") >= 0
+   && canvasC.indexOf("baseline_y - h / 14") < 0
+   && canvasC.indexOf("baseline - em_h / 14") < 0
+   && previewPy.indexOf("baseline_y - em_h * 3 // 8") >= 0
+   && previewPy.indexOf("baseline_y - em_h // 14") < 0);
 const genFontPy = fs.readFileSync(path.join(__dirname, "..", "tools", "gen_font.py"), "utf8");
 ok("R1.4.3 看板：模式更名 + 未联网提示 + 设置收进看板面板",
    page.indexOf("看板") >= 0
